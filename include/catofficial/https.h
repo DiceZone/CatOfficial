@@ -154,7 +154,38 @@ inline std::optional<std::string> decodeChunked(std::string_view in) {
     return std::nullopt;
 }
 
-inline std::optional<std::pair<int, std::string>> parseHttp(const std::string& raw, bool closed) {
+struct ParsedHttp {
+    int status = 0;
+    std::string head;
+    std::string body;
+};
+
+inline void applyResponseHeaders(const drogon::HttpResponsePtr& resp, std::string_view head) {
+    auto pos = head.find("\r\n");
+    if (pos == std::string_view::npos) return;
+    pos += 2;
+    while (pos < head.size()) {
+        const auto next = head.find("\r\n", pos);
+        const auto line = head.substr(pos, next == std::string_view::npos ? std::string_view::npos : next - pos);
+        pos = next == std::string_view::npos ? head.size() : next + 2;
+        if (line.empty()) break;
+        const auto colon = line.find(':');
+        if (colon == std::string_view::npos) continue;
+        auto value = line.substr(colon + 1);
+        while (!value.empty() && (value.front() == ' ' || value.front() == '\t')) value.remove_prefix(1);
+        resp->addHeader(std::string(line.substr(0, colon)), std::string(value));
+    }
+}
+
+inline drogon::HttpResponsePtr makeResponse(const ParsedHttp& parsed) {
+    auto resp = drogon::HttpResponse::newHttpResponse();
+    resp->setStatusCode(static_cast<drogon::HttpStatusCode>(parsed.status));
+    applyResponseHeaders(resp, parsed.head);
+    resp->setBody(parsed.body);
+    return resp;
+}
+
+inline std::optional<ParsedHttp> parseHttp(const std::string& raw, bool closed) {
     const auto split = raw.find("\r\n\r\n");
     if (split == std::string::npos) return std::nullopt;
     const auto head = std::string_view(raw).substr(0, split);
@@ -163,23 +194,28 @@ inline std::optional<std::pair<int, std::string>> parseHttp(const std::string& r
     const auto line = head.substr(0, lineEnd);
     const auto sp = line.find(' ');
     if (sp == std::string_view::npos) return std::nullopt;
-    const int status = std::atoi(std::string(line.substr(sp + 1, 3)).c_str());
+    ParsedHttp parsed;
+    parsed.status = std::atoi(std::string(line.substr(sp + 1, 3)).c_str());
+    parsed.head = std::string(head);
     const auto encoding = headerValue(head, "Transfer-Encoding");
     std::string encLower = encoding;
     std::transform(encLower.begin(), encLower.end(), encLower.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     if (encLower.find("chunked") != std::string::npos) {
         auto body = decodeChunked(rest);
         if (!body) return std::nullopt;
-        return std::make_pair(status, std::move(*body));
+        parsed.body = std::move(*body);
+        return parsed;
     }
     const auto lengthText = headerValue(head, "Content-Length");
     if (!lengthText.empty()) {
         const auto length = static_cast<size_t>(std::strtoull(lengthText.c_str(), nullptr, 10));
         if (rest.size() < length) return std::nullopt;
-        return std::make_pair(status, std::string(rest.substr(0, length)));
+        parsed.body = std::string(rest.substr(0, length));
+        return parsed;
     }
     if (!closed) return std::nullopt;
-    return std::make_pair(status, std::string(rest));
+    parsed.body = std::string(rest);
+    return parsed;
 }
 
 #ifdef _WIN32
@@ -230,6 +266,10 @@ inline std::string mimeOf(const drogon::HttpRequestPtr& req) {
         case drogon::CT_APPLICATION_JSON: return "application/json; charset=utf-8";
         case drogon::CT_APPLICATION_OCTET_STREAM: return "application/octet-stream";
         case drogon::CT_APPLICATION_X_FORM: return "application/x-www-form-urlencoded";
+        case drogon::CT_IMAGE_PNG: return "image/png";
+        case drogon::CT_IMAGE_JPG: return "image/jpeg";
+        case drogon::CT_IMAGE_GIF: return "image/gif";
+        case drogon::CT_IMAGE_WEBP: return "image/webp";
         default: return {};
     }
 }
@@ -312,10 +352,7 @@ inline drogon::ReqResult perform(const std::string& host, uint16_t port, int sec
                 if (n > 0) {
                     raw.append(buffer, static_cast<size_t>(n));
                     if (auto parsed = parseHttp(raw, false)) {
-                        auto resp = drogon::HttpResponse::newHttpResponse();
-                        resp->setStatusCode(static_cast<drogon::HttpStatusCode>(parsed->first));
-                        resp->setBody(std::move(parsed->second));
-                        out = std::move(resp);
+                        out = makeResponse(*parsed);
                         result = drogon::ReqResult::Ok;
                         closed = true;
                         break;
@@ -327,10 +364,7 @@ inline drogon::ReqResult perform(const std::string& host, uint16_t port, int sec
             }
             if (result != drogon::ReqResult::Ok) {
                 if (auto parsed = parseHttp(raw, closed)) {
-                    auto resp = drogon::HttpResponse::newHttpResponse();
-                    resp->setStatusCode(static_cast<drogon::HttpStatusCode>(parsed->first));
-                    resp->setBody(std::move(parsed->second));
-                    out = std::move(resp);
+                    out = makeResponse(*parsed);
                     result = drogon::ReqResult::Ok;
                 } else {
                     result = drogon::ReqResult::BadResponse;
