@@ -110,8 +110,27 @@ inline bool verify(const std::string& secret, const std::string& timestamp,
     return ok;
 }
 
+// 地址验证签的是 event_ts + plain_token，推送验签的是 X-Signature-Timestamp + body，
+// 两者用同一把密钥、同一种拼法。若不限制输入，把事件 JSON 当 plain_token 送来就能拿到
+// 一个有效的推送签名。所以只接受不可能构成事件请求体的字串：plain_token 为
+// [A-Za-z0-9_-]{1,128}，event_ts 为 1–20 位数字；请求体必含 '{'，凑不出来。
+inline bool validationInputAllowed(const std::string& eventTs, const std::string& plainToken) {
+    if (eventTs.empty() || eventTs.size() > 20 || plainToken.empty() || plainToken.size() > 128) return false;
+    for (const char ch : eventTs) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    for (const char ch : plainToken) {
+        const bool ok = (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+            || ch == '_' || ch == '-';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+/// 输入不合 validationInputAllowed 时不签名，返回空字串。
 inline std::string validationSignature(const std::string& secret, const std::string& eventTs,
                                        const std::string& plainToken) {
+    if (!validationInputAllowed(eventTs, plainToken)) return {};
     return sign(secret, eventTs + plainToken);
 }
 
@@ -127,6 +146,7 @@ using Dispatch = std::function<void(const std::string& type, const nlohmann::jso
 /// 处理一次 Webhook 回调：X-Signature-Timestamp、X-Signature-Ed25519 与原始 body。
 /// 回调地址验证（op 13）在官方示例里不带签名，允许放行；其余事件必须验过 Ed25519。
 /// 带了签名头的请求，包括地址验证，签名不对一律拒绝。op 0 的事件交给 dispatch。
+/// 地址验证只替 validationInputAllowed 认可的字串签名，否则回 400，免得被当成签名机。
 inline Reply handle(const std::string& secret, const std::string& timestamp, const std::string& signature,
                     const std::string& raw, const Dispatch& dispatch) {
     using json = nlohmann::json;
@@ -142,9 +162,13 @@ inline Reply handle(const std::string& secret, const std::string& timestamp, con
     if (op == 13) {
         const json data = payload.value("d", json::object());
         if (!data.is_object()) return {400, {}, {}};
-        const auto token = data.value("plain_token", std::string());
-        const auto eventTs = data.value("event_ts", std::string());
-        if (token.empty() || eventTs.empty()) return {400, {}, {}};
+        const auto tokenIt = data.find("plain_token");
+        const auto tsIt = data.find("event_ts");
+        if (tokenIt == data.end() || !tokenIt->is_string() || tsIt == data.end() || !tsIt->is_string())
+            return {400, {}, {}};
+        const auto token = tokenIt->get<std::string>();
+        const auto eventTs = tsIt->get<std::string>();
+        if (!validationInputAllowed(eventTs, token)) return {400, {}, "回调地址验证的 plain_token 或 event_ts 格式不符，已拒绝签名"};
         const auto signedToken = validationSignature(secret, eventTs, token);
         if (signedToken.empty()) return {500, {}, {}};
         return {200, json{{"plain_token", token}, {"signature", signedToken}}.dump(), {}};
