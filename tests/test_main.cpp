@@ -158,6 +158,48 @@ TEST(StoreAllocatesStableNumbersAndHonoursBindings) {
     CHECK_EQ(again.number(Kind::user, "OPENB"), Store::kUserBase + 2);
 }
 
+TEST(WebhookValidationIsNotASigningOracle) {
+    const std::string secret = "DG5g3B4j9X2KOErG";
+    const std::string official = "87befc99c42c651b3aac0278e71ada338433ae26fcb24307bdc5ad38c1adc2d01bcfcadc0842edac85e85205028a1132afe09280305f13aa6909ffc2d652c706";
+    int calls = 0;
+    const webhook::Dispatch dispatch = [&](const std::string&, const json&, const std::string&) { ++calls; };
+
+    // 官方文档向量照旧通过。
+    CHECK_EQ(webhook::validationSignature(secret, "1725442341", "Arq0D5A61EgUu4OxUvOp"), official);
+    const auto ok = webhook::handle(secret, "", "",
+        R"({"d":{"plain_token":"Arq0D5A61EgUu4OxUvOp","event_ts":"1725442341"},"op":13})", dispatch);
+    CHECK_EQ(ok.status, 200);
+    CHECK_EQ(json::parse(ok.body).value("signature", std::string()), official);
+
+    // 攻击：把伪造的 C2C 消息事件当 plain_token、时间戳当 event_ts 送去地址验证换签名，
+    // 再带着 X-Signature-Timestamp 与这个签名推送同一段 JSON。
+    const std::string forged = json{{"id", "evil"}, {"op", 0}, {"t", "C2C_MESSAGE_CREATE"},
+        {"d", {{"id", "m1"}, {"content", ".master"}, {"author", {{"user_openid", "希亞"}}}}}}.dump();
+    const std::string ts = "1725442341";
+    // 同一把密钥对 ts + forged 的签名确实能通过推送验签，所以地址验证绝不能替它签。
+    CHECK(webhook::verify(secret, ts, forged, webhook::sign(secret, ts + forged)));
+    const auto oracle = webhook::handle(secret, "", "",
+        json{{"op", 13}, {"d", {{"plain_token", forged}, {"event_ts", ts}}}}.dump(), dispatch);
+    CHECK_EQ(oracle.status, 400);
+    CHECK(oracle.body.empty());
+    CHECK(webhook::validationSignature(secret, ts, forged).empty());
+    std::string stolen;
+    if (!oracle.body.empty()) stolen = json::parse(oracle.body).value("signature", std::string());
+    CHECK_EQ(webhook::handle(secret, ts, stolen, forged, dispatch).status, 401);
+    CHECK_EQ(calls, 0);
+
+    // 其他拼法同样拒签：时间戳带上 JSON 开头、超长 token、非字串字段。
+    const auto reject = [&](const json& d) { return webhook::handle(secret, "", "", json{{"op", 13}, {"d", d}}.dump(), dispatch).status; };
+    CHECK_EQ(reject({{"plain_token", "abc"}, {"event_ts", "1725442341{"}}), 400);
+    CHECK_EQ(reject({{"plain_token", "abc"}, {"event_ts", "123456789012345678901"}}), 400);
+    CHECK_EQ(reject({{"plain_token", std::string(129, 'a')}, {"event_ts", ts}}), 400);
+    CHECK_EQ(reject({{"plain_token", "a b"}, {"event_ts", ts}}), 400);
+    CHECK_EQ(reject({{"plain_token", json::object()}, {"event_ts", ts}}), 400);
+    CHECK_EQ(reject({{"plain_token", "abc"}, {"event_ts", 1725442341}}), 400);
+    CHECK_EQ(reject({{"plain_token", std::string(128, '-')}, {"event_ts", "12345678901234567890"}}), 200);
+    CHECK_EQ(calls, 0);
+}
+
 TEST(BotDeduplicatesAndRemembersPassiveEvents) {
     int messages = 0, notices = 0;
     Bot::Handlers h;
