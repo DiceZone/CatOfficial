@@ -62,6 +62,18 @@ public:
 
     bool sendText(const std::string& text) { return sendFrame(0x1, text); }
 
+    /// 对方关闭帧里的状态码（如 QQ 的 4009、4914）；没收到关闭帧时为 0。
+    /// 在 onClose 回调里读取。
+    int closeCode() const { return closeCode_.load(); }
+
+    /// 握手响应的状态行；不是 101 时用来说明被拒的原因。
+    static std::string upgradeFailure(const std::string& response) {
+        if (response.empty()) return "握手时连接被关闭";
+        auto line = response.substr(0, response.find("\r\n"));
+        if (line.size() > 120) line.resize(120);
+        return line;
+    }
+
 private:
 #ifdef _WIN32
     using Socket = SOCKET;
@@ -202,21 +214,23 @@ private:
         return writeAll(frame.data(), frame.size());
     }
 
-    bool performHandshake() {
+    bool performHandshake(std::string& failure) {
         std::string random(16, '\0');
-        if (RAND_bytes(reinterpret_cast<unsigned char*>(random.data()), static_cast<int>(random.size())) != 1) return false;
+        if (RAND_bytes(reinterpret_cast<unsigned char*>(random.data()), static_cast<int>(random.size())) != 1) { failure = "无法生成握手密钥"; return false; }
         const auto key = drogon::utils::base64Encode(random);
         const std::string request = "GET " + path_ + " HTTP/1.1\r\nHost: " + host_ +
             "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key +
             "\r\nUser-Agent: DiceNext/3\r\n\r\n";
-        if (!writeAll(request.data(), request.size())) return false;
+        if (!writeAll(request.data(), request.size())) { failure = "发送握手请求失败"; return false; }
         std::string response;
         char byte{};
         while (response.size() < 16384 && readExact(&byte, 1)) {
             response.push_back(byte);
             if (response.size() >= 4 && response.compare(response.size() - 4, 4, "\r\n\r\n") == 0) break;
         }
-        return response.rfind("HTTP/1.1 101", 0) == 0 || response.rfind("HTTP/1.0 101", 0) == 0;
+        if (response.rfind("HTTP/1.1 101", 0) == 0 || response.rfind("HTTP/1.0 101", 0) == 0) return true;
+        failure = upgradeFailure(response);
+        return false;
     }
 
     void readFrames() {
@@ -244,7 +258,11 @@ private:
             std::string payload(static_cast<size_t>(size), '\0');
             if (size && !readExact(payload.data(), payload.size())) return;
             if (opcode == 0x1 && onText_) onText_(std::move(payload));
-            else if (opcode == 0x8) return;
+            else if (opcode == 0x8) {
+                if (payload.size() >= 2)
+                    closeCode_ = (static_cast<unsigned char>(payload[0]) << 8) | static_cast<unsigned char>(payload[1]);
+                return;
+            }
             else if (opcode == 0x9) sendFrame(0xA, payload);
         }
     }
@@ -276,8 +294,8 @@ private:
             if (!stopping_ && onError_) onError_("QQ Gateway TLS 证书未通过 Windows 系统证书库校验");
         }
 #endif
-        else if (!performHandshake()) {
-            if (!stopping_ && onError_) onError_("QQ Gateway WebSocket 升级被拒绝");
+        else if (std::string failure; !performHandshake(failure)) {
+            if (!stopping_ && onError_) onError_("QQ Gateway WebSocket 升级被拒绝（" + failure + "）");
         } else {
             readFrames();
         }
@@ -295,6 +313,7 @@ private:
     ErrorHandler onError_;
     CloseHandler onClose_;
     std::atomic<bool> stopping_{false};
+    std::atomic<int> closeCode_{0};
     std::atomic<uintptr_t> socket_{kInvalidSocket};
     std::mutex writeMutex_;
     SSL* ssl_{nullptr};

@@ -200,6 +200,67 @@ TEST(WebhookValidationIsNotASigningOracle) {
     CHECK_EQ(calls, 0);
 }
 
+// 2026-12-05 一台 DiceNext 续期令牌时 QQ 回了 HTTP 200 + 错误码，旧代码直接抛
+// 「key 'access_token' not found」且不再重试，令牌两小时后过期，之后每次重连都被拒。
+TEST(TokenReplyErrorsAreReadableAndNotThrown) {
+    using session_rules::parseTokenReply;
+    const auto ok = parseTokenReply(200, R"({"access_token":"T","expires_in":"7200"})");
+    CHECK_EQ(ok.token, std::string("T"));
+    CHECK_EQ(ok.expiresIn, 7200);
+    CHECK(ok.error.empty());
+    CHECK_EQ(parseTokenReply(200, R"({"access_token":"T","expires_in":3600})").expiresIn, 3600);
+
+    const auto rejected = parseTokenReply(200, R"({"code":100016,"message":"invalid appid or secret"})");
+    CHECK(rejected.token.empty());
+    CHECK(rejected.error.find("100016") != std::string::npos);
+    CHECK(rejected.error.find("invalid appid or secret") != std::string::npos);
+
+    CHECK(parseTokenReply(502, "<html>bad gateway</html>").error.find("502") != std::string::npos);
+    CHECK(parseTokenReply(500, R"({"access_token":"T"})").token.empty());
+    CHECK(!parseTokenReply(200, R"({"access_token":""})").error.empty());
+}
+
+TEST(TokenAndReconnectRetriesBackOff) {
+    using namespace session_rules;
+    CHECK_EQ(tokenRetrySeconds(1), 30);
+    CHECK_EQ(tokenRetrySeconds(2), 60);
+    CHECK_EQ(tokenRetrySeconds(4), 240);
+    CHECK_EQ(tokenRetrySeconds(5), 600);
+    CHECK_EQ(tokenRetrySeconds(50), 600);
+    CHECK_EQ(reconnectSeconds(1), 5);
+    CHECK_EQ(reconnectSeconds(2), 5);
+    CHECK_EQ(reconnectSeconds(3), 10);
+    CHECK_EQ(reconnectSeconds(5), 40);
+    CHECK_EQ(reconnectSeconds(100), 60);
+    CHECK(reportReconnect(1));
+    CHECK(!reportReconnect(2));
+    CHECK(reportReconnect(3));
+    CHECK(!reportReconnect(4));
+    CHECK(reportReconnect(20));
+}
+
+TEST(GatewayCloseCodesFollowTheOfficialTable) {
+    using namespace session_rules;
+    CHECK(closeAction(0) == CloseAction::resume);
+    CHECK(closeAction(4009) == CloseAction::resume);
+    CHECK(closeAction(4008) == CloseAction::resume);
+    CHECK(closeAction(4006) == CloseAction::identify);
+    CHECK(closeAction(4007) == CloseAction::identify);
+    CHECK(closeAction(4004) == CloseAction::identify);
+    CHECK(closeAction(4905) == CloseAction::identify);
+    CHECK(closeAction(4914) == CloseAction::stop);
+    CHECK(closeAction(4915) == CloseAction::stop);
+    CHECK(closeAction(4014) == CloseAction::stop);
+    CHECK(closeReason(4915).find("封禁") != std::string::npos);
+    CHECK(closeReason(4014).find("intents") != std::string::npos);
+}
+
+TEST(UpgradeRejectionKeepsTheStatusLine) {
+    CHECK_EQ(GatewaySocket::upgradeFailure("HTTP/1.1 403 Forbidden\r\nServer: x\r\n\r\n"), std::string("HTTP/1.1 403 Forbidden"));
+    CHECK_EQ(GatewaySocket::upgradeFailure(""), std::string("握手时连接被关闭"));
+    CHECK_EQ(GatewaySocket::upgradeFailure(std::string(300, 'x')).size(), std::size_t(120));
+}
+
 TEST(BotDeduplicatesAndRemembersPassiveEvents) {
     int messages = 0, notices = 0;
     Bot::Handlers h;
