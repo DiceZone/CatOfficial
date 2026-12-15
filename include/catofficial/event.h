@@ -182,6 +182,11 @@ inline std::optional<MessageEvent> parseMessage(const std::string& type, const j
     return e;
 }
 
+inline bool isGroupStateChange(const std::string& type) {
+    return type == "GROUP_BOT_PROACTIVE_MSG_CHANGE" || type == "GROUP_BOT_RECV_SCOPE_CHANGE"
+        || type == "GROUP_MEMBER_ROLE_CHANGE" || type == "GROUP_BOT_PERMISSION_CHANGE";
+}
+
 /// 解析消息以外的事件（入群、退群、好友、成员变动、主动消息开关、加群申请、互动、
 /// 订阅状态、频道事件）。未知类型只填通用字段。
 inline Notice parseNotice(const std::string& type, const json& data, const std::string& eventId,
@@ -203,6 +208,11 @@ inline Notice parseNotice(const std::string& type, const json& data, const std::
     } else if (type == "GROUP_MEMBER_ADD" || type == "GROUP_MEMBER_REMOVE") {
         n.groupId = text(data, "group_openid");
         n.userId = text(data, "member_openid");
+    } else if (isGroupStateChange(type)) {
+        n.groupId = text(data, "group_openid");
+        n.operatorId = text(data, "op_member_openid");
+        n.userId = text(data, type == "GROUP_MEMBER_ROLE_CHANGE" ? "member_openid" : "bot_openid");
+        if (!eventId.empty()) n.dedupKey = appId + '\x1f' + type + '\x1f' + n.groupId + '\x1f' + eventId;
     } else if (type == "GROUP_MSG_RECEIVE" || type == "GROUP_MSG_REJECT") {
         n.groupId = text(data, "group_openid");
         n.operatorId = text(data, "op_member_openid");

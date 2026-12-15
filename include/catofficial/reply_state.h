@@ -40,6 +40,24 @@ public:
         auto it = seqs_.find(messageId);
         return it == seqs_.end() || it->second <= 0 ? 1 : it->second;
     }
+    // 群内和借用群消息的私聊必须原子地分配同一序号。第 6–50 次由 QQ
+    // 根据开发者身份判断资格，收到超限响应后停止借用该消息。
+    int reserveGroupSeq(const std::string& messageId) {
+        if (messageId.empty()) return 0;
+        std::lock_guard lock(mu_);
+        auto& seq = seqs_[messageId];
+        if (seq <= 0) seq = 1;
+        return seq > 50 ? 0 : seq++;
+    }
+    void exhaustGroup(const std::string& messageId) {
+        std::lock_guard lock(mu_);
+        if (!messageId.empty()) seqs_[messageId] = 51;
+    }
+    void clear() {
+        std::lock_guard lock(mu_);
+        seqs_.clear();
+        events_.clear();
+    }
     /// 回复同一条消息的下一个 msg_seq，从 1 开始。
     int nextSeq(const std::string& messageId) {
         if (messageId.empty()) return 0;

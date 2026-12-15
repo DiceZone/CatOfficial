@@ -125,7 +125,7 @@ inline int intents(bool members) { return (1 << 25) | (1 << 26) | (1 << 30) | (m
 inline json actions() {
     return json::array({"qq_get_mute", "qq_set_mute", "qq_join_requests", "qq_approve_join", "qq_list_join_strategies",
         "qq_create_join_strategy", "qq_update_join_strategy", "qq_delete_join_strategy", "qq_execute_join_strategy", "qq_update_join_whitelist",
-        "qq_group_info", "qq_bot_state", "qq_group_members", "qq_group_member", "qq_blacklist", "qq_set_blacklist", "qq_remove_members",
+        "qq_group_info", "qq_group_announces", "qq_bot_state", "qq_group_members", "qq_group_member", "qq_blacklist", "qq_set_blacklist", "qq_remove_members",
         "qq_recall", "qq_stream_message", "qq_get_menu", "qq_set_menu", "qq_list_panels", "qq_create_panel", "qq_get_panel", "qq_update_panel",
         "qq_delete_panel", "qq_panel_target", "qq_me", "qq_my_guilds", "qq_guild", "qq_guild_channels", "qq_create_channel", "qq_channel",
         "qq_update_channel", "qq_delete_channel", "qq_interaction", "qq_generate_share_url", "qq_send_message", "qq_input_notify", "qq_wakeup_message",
@@ -212,7 +212,7 @@ inline std::string validate(const std::string& action, const json& params) {
     }
     if (params.contains("limit")) {
         const auto limit = integer(params, "limit", -1);
-        const int maximum = action == "qq_join_requests" ? 50 : 100;
+        const int maximum = (action == "qq_join_requests" || action == "qq_group_announces") ? 50 : 100;
         if (limit < 1 || limit > maximum) return "limit 超出官方接口允许的范围。";
     }
     for (const char* field : {"addToMemberBlacklist"}) if (params.contains(field) && !params[field].is_boolean()) return std::string(field) + " 必须为布尔值。";
