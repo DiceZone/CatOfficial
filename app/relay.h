@@ -11,6 +11,7 @@
 #include "catofficial_version.h"
 
 #include <catofficial/bot.h>
+#include <catofficial/group_state.h>
 
 #include <drogon/drogon.h>
 #include <drogon/utils/Utilities.h>
@@ -89,11 +90,12 @@ public:
     const BotConfig& config() const { return config_; }
     const std::string& id() const { return config_.id; }
 
-    /// 不需要重连的设置（名称、自动回应互动）就地更新。
+    /// 不需要重连的设置（名称、自动回应互动、Markdown 图片强校验）就地更新。
     void update(const BotConfig& next) {
         std::lock_guard lock(nameMu_);
         name_ = next.name;
         autoAck_ = next.autoAckInteractions;
+        verifyImages_ = next.forceVerifyImageResource;
     }
     /// 显示名：用户起的名字；没起时用机器人昵称；再没有用 AppID。
     std::string displayName() const {
@@ -152,8 +154,29 @@ public:
                 Store::GroupInfo g;
                 g.memberCount = data.contains("group_member_num") && data["group_member_num"].is_number_integer() ? data["group_member_num"].get<int64_t>() : 0;
                 g.memo = protocol::text(data, "group_finger_memo");
+                g.owner = protocol::text(data, "owner_openid");   // 官方 2026-12-11 起提供
                 g.updated = std::time(nullptr);
                 store->rememberGroupInfo(groupOpenId, g);
+            }
+            if (done) done(r);
+        });
+    }
+
+    /// 取机器人在群里的状态（官方「获取机器人群内状态」：member_role、admin_permissions…），与之后
+    /// 收到的状态事件合并后记进库里。done 收到的 data 是合并后的快照，可为空。
+    void refreshBotState(const std::string& groupOpenId, std::function<void(json)> done = {}) {
+        if (groupOpenId.empty() || groupOpenId.rfind("channel:", 0) == 0) { if (done) done(json()); return; }
+        uint64_t started = 0;
+        { std::lock_guard lock(stateMu_); started = groupState(groupOpenId).revision; }
+        auto weak = weak_from_this();
+        bot_->call(drogon::Get, "/v2/groups/" + groupOpenId + "/bot_state", json::object(), [weak, groupOpenId, started, done](json r) {
+            auto self = weak.lock();
+            if (self && r.value("ok", false)) {
+                std::lock_guard lock(self->stateMu_);
+                auto& state = self->groupState(groupOpenId);
+                state.merge(r.value("data", json::object()), started);
+                r["data"] = state.snapshot;
+                self->saveGroupState(groupOpenId, state);
             }
             if (done) done(r);
         });
@@ -221,7 +244,7 @@ public:
             if (action == "delete_msg") return deleteMessage(params, std::move(done));
             if (action == "get_msg") return getMessage(params, std::move(done));
             if (action == "get_login_info") return done(ok({{"user_id", selfId()}, {"nickname", bot_->username()}}));
-            if (action == "get_stranger_info") return done(strangerInfo(params));
+            if (action == "get_stranger_info") return strangerInfo(params, std::move(done));
             if (action == "get_friend_list") return done(friendList());
             if (action == "get_group_info") return done(groupInfo(params));
             if (action == "get_group_list") return done(groupList());
@@ -380,7 +403,7 @@ private:
         const auto group = n.groupId.empty() ? 0 : store_->number(Kind::group, n.groupId);
         auto user = [&](const std::string& openId) -> int64_t { return openId.empty() ? 0 : store_->number(Kind::user, openId); };
         if (!n.groupId.empty() && !n.groupName.empty()) store_->rememberName(Kind::group, n.groupId, n.groupName);
-        if (!n.userId.empty() && n.userId != bot_->selfId()) store_->rememberName(Kind::user, n.userId, n.username);
+        if (!n.userId.empty() && n.userId != bot_->selfId() && !event::isGroupStateChange(n.type)) store_->rememberName(Kind::user, n.userId, n.username);
 
         json ev = noticeBase(n);
         const auto& t = n.type;
@@ -389,6 +412,9 @@ private:
             ev["sub_type"] = t == "GROUP_ADD_ROBOT" ? "invite" : "kick_me";
             ev["group_id"] = group; ev["user_id"] = self; ev["operator_id"] = user(n.operatorId);
             if (t == "GROUP_DEL_ROBOT") store_->forgetGroupMembers(n.groupId);
+            // 入群或退群后身份与管理权限都从头算，等下次查询或状态事件。
+            { std::lock_guard lock(stateMu_); states_.erase(n.groupId); }
+            store_->rememberBotState(n.groupId, "member", "");
         } else if (t == "GROUP_MEMBER_ADD" || t == "GROUP_MEMBER_REMOVE") {
             ev["notice_type"] = t == "GROUP_MEMBER_ADD" ? "group_increase" : "group_decrease";
             ev["sub_type"] = t == "GROUP_MEMBER_ADD" ? "approve" : "leave";
@@ -403,6 +429,30 @@ private:
                       {"sub_type", "add"}, {"group_id", group}, {"user_id", user(n.userId)}, {"comment", n.comment},
                       {"flag", n.groupId + "|" + n.userId + "|" + n.joinRequestId}};
             if (!n.operatorId.empty()) ev["invitor_id"] = user(n.operatorId);
+        } else if (event::isGroupStateChange(t)) {
+            // 机器人自己在群里的状态变化；userId 是机器人的成员 OpenID，不分配用户号码。
+            json snapshot;
+            {
+                std::lock_guard lock(stateMu_);
+                auto& state = groupState(n.groupId);
+                state.apply(t, n.data, n.time);
+                saveGroupState(n.groupId, state);
+                snapshot = state.snapshot;
+            }
+            const auto role = protocol::text(n.data, "member_role");
+            const auto previous = protocol::text(n.data, "previous_member_role");
+            const auto manager = [](const std::string& r) { return r == "admin" || r == "owner"; };
+            if (t == "GROUP_MEMBER_ROLE_CHANGE" && !role.empty() && manager(role) != manager(previous)) {
+                ev["notice_type"] = "group_admin";
+                ev["sub_type"] = manager(role) ? "set" : "unset";
+            } else {
+                ev["notice_type"] = "qq_official";
+                ev["sub_type"] = lower(t);
+                ev["data"] = n.data;
+            }
+            ev["group_id"] = group; ev["user_id"] = self;
+            if (!n.operatorId.empty()) ev["operator_id"] = user(n.operatorId);
+            ev["bot_state"] = snapshot;
         } else {
             // 没有 OneBot 对应的官方事件（主动消息开关、好友删除、互动、订阅状态、频道事件）
             // 以扩展通知送出，原始数据放在 data。
@@ -489,7 +539,12 @@ private:
         say(LogLevel::info, "发 " + where + "：" + onebot::plainText(segments));
         if (!job->mix && (!job->plan.text.empty() || !job->plan.markdown.is_null())) {
             json body;
-            if (!job->plan.markdown.is_null()) body = json{{"markdown", job->plan.markdown}, {"msg_type", 2}};
+            if (!job->plan.markdown.is_null()) {
+                body = json{{"markdown", job->plan.markdown}, {"msg_type", 2}};
+                bool verify;
+                { std::lock_guard lock(nameMu_); verify = verifyImages_; }
+                if (verify && body["markdown"].is_object()) body["markdown"]["force_verify_image_resource"] = true;
+            }
             else body = json{{"content", job->plan.text}, {"msg_type", 0}};
             if (!job->plan.keyboard.is_null()) body["keyboard"] = job->plan.keyboard;
             if (!job->reference.is_null()) body["message_reference"] = job->reference;
@@ -592,7 +647,19 @@ private:
         if (m->scene == static_cast<int>(Scene::channel)) { done(failed(1404, "频道消息暂不支持撤回")); return; }
         const std::string base = m->scene == static_cast<int>(Scene::direct) ? "/v2/users/" + m->peer : "/v2/groups/" + m->peer;
         bot_->call(drogon::Delete, base + "/messages/" + m->officialId, json::object(), [done](json result) {
-            done(result.value("ok", false) ? ok() : failed(100, result.value("message", std::string("撤回失败"))));
+            if (result.value("ok", false)) { done(ok()); return; }
+            // 官方 2026-11-27 起用错误码区分「已被撤回」：消息已不在，按撤回成功处理。
+            const auto code = result.value("error_code", int64_t(0));
+            if (code == 40064009 || code == 40064010) {
+                auto r = ok();
+                r["message"] = r["wording"] = code == 40064009 ? "消息已被其他成员撤回" : "消息已被本机器人撤回";
+                done(r);
+                return;
+            }
+            std::string message = result.value("message", std::string("撤回失败"));
+            if (code == 40064004) message = "消息发送已超过 2 分钟，无法撤回";
+            else if (code == 40062003) message = "无权撤回：机器人须为群管理员且群主已授权撤回成员消息，且不能撤回管理员的消息";
+            done(failed(100, message));
         });
     }
 
@@ -610,15 +677,30 @@ private:
         done(ok(data));
     }
 
-    json strangerInfo(const json& params) {
+    /// 官方「获取用户基本信息」（2026-11-16）：昵称、头像、是否接收主动消息。只对机器人好友有效；
+    /// 查不到时用见过的资料。
+    void strangerInfo(const json& params, Done done) {
         const auto n = onebot::number(params.value("user_id", json()));
-        if (!n) return failed(1400, "缺少 user_id");
+        if (!n) { done(failed(1400, "缺少 user_id")); return; }
         const auto openId = store_->openId(Kind::user, *n);
-        if (openId.empty()) return failed(1400, "未知的 user_id");
-        json data{{"user_id", *n}, {"nickname", nickname(openId)}, {"sex", "unknown"}, {"age", 0}};
-        const auto avatar = userAvatar(*n);
-        if (!avatar.empty()) data["avatar"] = avatar;
-        return ok(data);
+        if (openId.empty()) { done(failed(1400, "未知的 user_id")); return; }
+        auto weak = weak_from_this();
+        const auto number = *n;
+        bot_->call(drogon::Get, "/v2/users/" + openId + "/info", json::object(), [weak, openId, number, done](json r) {
+            auto self = weak.lock();
+            if (!self) { done(failed(100, "机器人已停止")); return; }
+            const auto info = r.value("ok", false) ? r.value("data", json::object()) : json::object();
+            if (!info.empty()) {
+                self->store_->rememberName(Kind::user, openId, protocol::text(info, "username"));
+                self->store_->rememberAvatar(openId, protocol::text(info, "avatar"));
+            }
+            json data{{"user_id", number}, {"nickname", self->nickname(openId)}, {"sex", "unknown"}, {"age", 0}};
+            const auto avatar = self->userAvatar(number);
+            if (!avatar.empty()) data["avatar"] = avatar;
+            if (info.contains("allow_proactive_msg") && info["allow_proactive_msg"].is_boolean()) data["allow_proactive_msg"] = info["allow_proactive_msg"];
+            if (const auto unionId = protocol::text(info, "union_openid"); !unionId.empty()) data["union_openid"] = unionId;
+            done(ok(data));
+        }, 5.0);
     }
 
     json friendList() {
@@ -629,8 +711,13 @@ private:
     }
 
     json groupJson(const std::string& openId) {
-        return json{{"group_id", store_->number(Kind::group, openId)}, {"group_name", store_->name(Kind::group, openId)},
-                    {"member_count", static_cast<int64_t>(store_->members(openId).size())}, {"max_member_count", 0}};
+        const auto info = store_->groupInfo(openId);
+        const auto count = info.memberCount > 0 ? info.memberCount : static_cast<int64_t>(store_->members(openId).size());
+        json data{{"group_id", store_->number(Kind::group, openId)}, {"group_name", store_->name(Kind::group, openId)},
+                  {"member_count", count}, {"max_member_count", 0}};
+        if (!info.owner.empty()) data["owner_id"] = store_->number(Kind::user, info.owner);
+        if (!info.botRole.empty()) data["bot_role"] = info.botRole;
+        return data;
     }
     json groupInfo(const json& params) {
         const auto n = onebot::number(params.value("group_id", json()));
@@ -644,12 +731,14 @@ private:
         return ok(list);
     }
 
-    json memberJson(const std::string& groupOpenId, const Store::Member& m) {
+    json memberJson(const std::string& groupOpenId, const Store::Member& m, const std::string& owner = {}) {
         const auto userId = store_->number(Kind::user, m.userOpenId);
+        auto role = m.role.empty() ? std::string("member") : m.role;
+        if (!owner.empty()) role = m.userOpenId == owner ? "owner" : role == "owner" ? "member" : role;
         json data{{"group_id", store_->number(Kind::group, groupOpenId)}, {"user_id", userId},
                   {"nickname", nickname(m.userOpenId)}, {"card", m.card}, {"sex", "unknown"}, {"age", 0},
                   {"area", ""}, {"join_time", 0}, {"last_sent_time", m.lastSeen}, {"level", ""},
-                  {"role", m.role.empty() ? "member" : m.role}, {"unfriendly", false}, {"title", ""},
+                  {"role", role}, {"unfriendly", false}, {"title", ""},
                   {"title_expire_time", 0}, {"card_changeable", false}};
         const auto avatar = userAvatar(userId);
         if (!avatar.empty()) data["avatar"] = avatar;
@@ -663,14 +752,15 @@ private:
         if (groupOpenId.empty() || userOpenId.empty()) return failed(1400, "未知的 group_id 或 user_id");
         auto m = store_->member(groupOpenId, userOpenId);
         if (!m) return failed(100, "机器人还没在这个群见过该成员");
-        return ok(memberJson(groupOpenId, *m));
+        return ok(memberJson(groupOpenId, *m, store_->groupInfo(groupOpenId).owner));
     }
     json memberList(const json& params) {
         const auto g = onebot::number(params.value("group_id", json()));
         const auto groupOpenId = g ? store_->openId(Kind::group, *g) : std::string();
         if (groupOpenId.empty()) return failed(1400, "未知的 group_id");
         json list = json::array();
-        for (const auto& m : store_->members(groupOpenId)) list.push_back(memberJson(groupOpenId, m));
+        const auto owner = store_->groupInfo(groupOpenId).owner;
+        for (const auto& m : store_->members(groupOpenId)) list.push_back(memberJson(groupOpenId, m, owner));
         return ok(list);
     }
 
@@ -766,11 +856,27 @@ private:
     mutable std::mutex nameMu_;
     std::string name_ = config_.name;
     bool autoAck_ = config_.autoAckInteractions;
+    bool verifyImages_ = config_.forceVerifyImageResource;
     std::shared_ptr<Bot> bot_;
     std::mutex errorMu_;
     std::string lastError_;
     std::mutex infoMu_;
     std::map<std::string, std::time_t> infoFetched_;
+    std::mutex stateMu_;
+    std::map<std::string, GroupState> states_;   // 群 OpenID → 机器人在群里的状态（stateMu_）
+
+    /// 调用方持有 stateMu_。第一次用到时从库里读回上次的快照。
+    GroupState& groupState(const std::string& groupOpenId) {
+        auto [it, fresh] = states_.try_emplace(groupOpenId);
+        if (fresh) {
+            const auto saved = json::parse(store_->groupInfo(groupOpenId).botState, nullptr, false);
+            if (saved.is_object()) it->second.snapshot = saved;
+        }
+        return it->second;
+    }
+    void saveGroupState(const std::string& groupOpenId, const GroupState& state) {
+        store_->rememberBotState(groupOpenId, protocol::text(state.snapshot, "member_role"), state.snapshot.dump());
+    }
     std::atomic<uint64_t> received_{0}, sent_{0};
 
 };

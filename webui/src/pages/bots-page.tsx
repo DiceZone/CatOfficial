@@ -106,6 +106,8 @@ function OfficialOptions({ draft, set }: { draft: Partial<Bot>; set: (p: Partial
         onChange={(v) => set({ subscribe_group_member_events: v })} />
       <Toggle label={t('bots.auto_ack')} hint={t('bots.auto_ack_hint')} checked={draft.auto_ack_interactions !== false}
         onChange={(v) => set({ auto_ack_interactions: v })} />
+      <Toggle label={t('bots.verify_images')} hint={t('bots.verify_images_hint')} checked={!!draft.force_verify_image_resource}
+        onChange={(v) => set({ force_verify_image_resource: v })} />
     </div>
   );
 }

@@ -127,7 +127,7 @@ inline json actions() {
         "qq_create_join_strategy", "qq_update_join_strategy", "qq_delete_join_strategy", "qq_execute_join_strategy", "qq_update_join_whitelist",
         "qq_group_info", "qq_group_announces", "qq_bot_state", "qq_group_members", "qq_group_member", "qq_blacklist", "qq_set_blacklist", "qq_remove_members",
         "qq_recall", "qq_stream_message", "qq_get_menu", "qq_set_menu", "qq_list_panels", "qq_create_panel", "qq_get_panel", "qq_update_panel",
-        "qq_delete_panel", "qq_panel_target", "qq_me", "qq_my_guilds", "qq_guild", "qq_guild_channels", "qq_create_channel", "qq_channel",
+        "qq_delete_panel", "qq_panel_target", "qq_me", "qq_user_info", "qq_my_guilds", "qq_guild", "qq_guild_channels", "qq_create_channel", "qq_channel",
         "qq_update_channel", "qq_delete_channel", "qq_interaction", "qq_generate_share_url", "qq_send_message", "qq_input_notify", "qq_wakeup_message",
         "qq_media_files", "qq_upload_prepare", "qq_upload_part_finish", "qq_gateway",
         "qq_material_prepare", "qq_material_complete", "qq_material_list", "qq_material_delete", "qq_material_upload",

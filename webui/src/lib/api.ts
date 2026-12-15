@@ -47,6 +47,7 @@ export interface Bot {
   mode?: 'websocket' | 'webhook';
   subscribe_group_member_events?: boolean;
   auto_ack_interactions?: boolean;
+  force_verify_image_resource?: boolean;
   connection?: 'reverse' | 'forward';
   host?: string;
   port?: number;
@@ -141,6 +142,8 @@ export interface ChatMember { openid: string; number: number; name: string; card
 export interface ChatPeer {
   scene: 'group' | 'private'; openid: string; number: number; name: string; avatar?: string; bound_number?: number;
   member_count?: number; memo?: string; bot_role?: string;
+  owner?: { openid: string; number: number; name?: string };
+  bot_permissions?: { permission: string; group_authorized?: boolean }[];
   members?: ChatMember[]; members_source?: 'official' | 'seen'; members_error?: string;
 }
 export type ChatManageAction = 'mute' | 'mute_list' | 'kick' | 'blacklist' | 'blacklist_add' | 'blacklist_del' | 'join_requests' | 'join_approve' | 'join_decline';

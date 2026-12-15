@@ -236,6 +236,11 @@ inline void chatPeer(Hub& hub, const Params& p, const Respond& respond) {
             out["member_count"] = info.memberCount;
             out["memo"] = info.memo;
             out["bot_role"] = info.botRole;
+            if (!info.owner.empty())
+                out["owner"] = json{{"openid", info.owner}, {"number", store->number(Kind::user, info.owner)}, {"name", store->name(Kind::user, info.owner)}};
+            const auto state = json::parse(info.botState, nullptr, false);
+            if (state.is_object() && state.contains("admin_permissions") && state["admin_permissions"].is_array())
+                out["bot_permissions"] = state["admin_permissions"];
         } else {
             out["avatar"] = userAvatar(hub, *store, botId, peer);
         }
@@ -255,8 +260,7 @@ inline void chatPeer(Hub& hub, const Params& p, const Respond& respond) {
     // 群：刷新群资料 → 机器人在群里的身份 → 尝试官方成员列表（没有权限时用见过的成员）。
     Hub* hubPtr = &hub;
     relay->refreshGroupInfo(peer, true, [hubPtr, relay, store, peer, botId, base, respond](json) {
-        relay->bot()->call(drogon::Get, "/v2/groups/" + peer + "/bot_state", json::object(), [hubPtr, relay, store, peer, botId, base, respond](json state) {
-            if (state.value("ok", false)) store->rememberBotRole(peer, protocol::text(state.value("data", json::object()), "member_role"));
+        relay->refreshBotState(peer, [hubPtr, relay, store, peer, botId, base, respond](json) {
             relay->bot()->call(drogon::Get, "/v2/groups/" + peer + "/members", json::object(), [hubPtr, store, peer, botId, base, respond](json r) {
                 json out = base();
                 json members = json::array();

@@ -92,6 +92,9 @@ public:
         exec("CREATE INDEX IF NOT EXISTS messages_time ON messages(time)");
         exec("CREATE INDEX IF NOT EXISTS messages_peer ON messages(peer, id)");
         if (!hasColumn("names", "avatar")) exec("ALTER TABLE names ADD COLUMN avatar TEXT NOT NULL DEFAULT ''");
+        // 群主（官方「获取群信息」的 owner_openid）与机器人在群里的状态快照（bot_state + 状态事件）。
+        if (!hasColumn("group_info", "owner")) exec("ALTER TABLE group_info ADD COLUMN owner TEXT NOT NULL DEFAULT ''");
+        if (!hasColumn("group_info", "bot_state")) exec("ALTER TABLE group_info ADD COLUMN bot_state TEXT NOT NULL DEFAULT ''");
     }
     ~Store() { sqlite3_close(db_); }
     Store(const Store&) = delete;
@@ -337,26 +340,40 @@ public:
         while (s.step()) out.push_back(row(s));
         return out;
     }
-    struct GroupInfo { int64_t memberCount = 0; std::string memo, botRole; int64_t updated = 0; };
+    struct GroupInfo { int64_t memberCount = 0; std::string memo, botRole; int64_t updated = 0; std::string owner, botState; };
     void rememberGroupInfo(const std::string& groupOpenId, const GroupInfo& g) {
         std::lock_guard lock(mu_);
-        Statement s(db_, "INSERT INTO group_info(open_id, member_count, memo, bot_role, updated) VALUES(?,?,?,?,?)"
+        Statement s(db_, "INSERT INTO group_info(open_id, member_count, memo, bot_role, updated, owner) VALUES(?,?,?,?,?,?)"
                          " ON CONFLICT(open_id) DO UPDATE SET member_count=CASE WHEN excluded.member_count>0 THEN excluded.member_count ELSE group_info.member_count END,"
-                         " memo=excluded.memo, bot_role=CASE WHEN excluded.bot_role='' THEN group_info.bot_role ELSE excluded.bot_role END, updated=excluded.updated");
-        s.bind(1, groupOpenId); s.bind(2, g.memberCount); s.bind(3, g.memo); s.bind(4, g.botRole); s.bind(5, g.updated);
+                         " memo=excluded.memo, bot_role=CASE WHEN excluded.bot_role='' THEN group_info.bot_role ELSE excluded.bot_role END, updated=excluded.updated,"
+                         " owner=CASE WHEN excluded.owner='' THEN group_info.owner ELSE excluded.owner END");
+        s.bind(1, groupOpenId); s.bind(2, g.memberCount); s.bind(3, g.memo); s.bind(4, g.botRole); s.bind(5, g.updated); s.bind(6, g.owner);
         s.run();
+        if (g.owner.empty()) return;
+        // 群主换人时，成员表里原来的群主降为普通成员。
+        Statement demote(db_, "UPDATE members SET role='member' WHERE group_id=? AND role='owner' AND user_id<>?");
+        demote.bind(1, groupOpenId); demote.bind(2, g.owner); demote.run();
+        Statement promote(db_, "UPDATE members SET role='owner' WHERE group_id=? AND user_id=?");
+        promote.bind(1, groupOpenId); promote.bind(2, g.owner); promote.run();
     }
     void rememberBotRole(const std::string& groupOpenId, const std::string& role) {
         std::lock_guard lock(mu_);
         Statement s(db_, "INSERT INTO group_info(open_id, bot_role) VALUES(?,?) ON CONFLICT(open_id) DO UPDATE SET bot_role=excluded.bot_role");
         s.bind(1, groupOpenId); s.bind(2, role); s.run();
     }
+    /// 机器人在群里的状态快照（JSON：member_role、admin_permissions、allow_proactive_msg、recv_msg_setting…）。
+    void rememberBotState(const std::string& groupOpenId, const std::string& role, const std::string& state) {
+        std::lock_guard lock(mu_);
+        Statement s(db_, "INSERT INTO group_info(open_id, bot_role, bot_state) VALUES(?,?,?) ON CONFLICT(open_id) DO UPDATE SET"
+                         " bot_role=CASE WHEN excluded.bot_role='' THEN group_info.bot_role ELSE excluded.bot_role END, bot_state=excluded.bot_state");
+        s.bind(1, groupOpenId); s.bind(2, role); s.bind(3, state); s.run();
+    }
     GroupInfo groupInfo(const std::string& groupOpenId) {
         std::lock_guard lock(mu_);
-        Statement s(db_, "SELECT member_count, memo, bot_role, updated FROM group_info WHERE open_id=?");
+        Statement s(db_, "SELECT member_count, memo, bot_role, updated, owner, bot_state FROM group_info WHERE open_id=?");
         s.bind(1, groupOpenId);
         if (!s.step()) return {};
-        return GroupInfo{sqlite3_column_int64(s.raw(), 0), s.text(1), s.text(2), sqlite3_column_int64(s.raw(), 3)};
+        return GroupInfo{sqlite3_column_int64(s.raw(), 0), s.text(1), s.text(2), sqlite3_column_int64(s.raw(), 3), s.text(4), s.text(5)};
     }
 
     /// 消息记录页的筛选条件。时间是 Unix 秒，0 表示不限。

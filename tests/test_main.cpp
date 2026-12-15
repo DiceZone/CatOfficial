@@ -345,6 +345,74 @@ TEST(RelayEmitsOneBotMessageEvents) {
     CHECK_EQ(events[1]["comment"].get<std::string>(), std::string("我是希亚"));
 }
 
+TEST(GroupStateEventsBecomeAdminNoticesAndPersist) {
+    const auto path = tempDb("groupstate");
+    auto store = std::make_shared<Store>(utf8(path));
+    BotConfig cfg; cfg.id = "b1"; cfg.appId = "APP"; cfg.appSecret = "SECRET";
+    std::vector<json> events;
+    Relay::Hooks hooks;
+    hooks.emit = [&](const json& e) { events.push_back(e); };
+    auto relay = std::make_shared<Relay>(cfg, store, nullptr, hooks);
+    relay->init();
+    relay->bot()->setIdentityForTest("BOT", "3889000000");
+    const auto usersBefore = store->number(Kind::user, "PROBE");
+    // 被设为管理员：OneBot group_admin set，user_id 是机器人自己，带权限快照。
+    relay->bot()->dispatch("GROUP_MEMBER_ROLE_CHANGE", json{{"timestamp", 100}, {"group_openid", "G1"}, {"member_openid", "BOTMEMBER"},
+        {"op_member_openid", "OWNER"}, {"member_role", "admin"}, {"previous_member_role", "member"},
+        {"admin_permissions", json::array({json{{"permission", "remove_member"}, {"group_authorized", true}},
+                                            json{{"permission", "recall_others_message"}, {"group_authorized", false}}})}}, "r1");
+    CHECK_EQ(events.size(), std::size_t(1));
+    CHECK_EQ(events[0]["notice_type"].get<std::string>(), std::string("group_admin"));
+    CHECK_EQ(events[0]["sub_type"].get<std::string>(), std::string("set"));
+    CHECK_EQ(events[0]["user_id"].get<int64_t>(), int64_t(3889000000));
+    CHECK_EQ(events[0]["bot_state"]["member_role"].get<std::string>(), std::string("admin"));
+    // 群主再授权撤回：扩展通知，快照随之更新并写进库里。
+    relay->bot()->dispatch("GROUP_BOT_PERMISSION_CHANGE", json{{"timestamp", 101}, {"group_openid", "G1"}, {"bot_openid", "BOTMEMBER"},
+        {"changes", json::array({json{{"permission", "recall_others_message"}, {"enabled", true}}})}}, "r2");
+    CHECK_EQ(events.size(), std::size_t(2));
+    CHECK_EQ(events[1]["notice_type"].get<std::string>(), std::string("qq_official"));
+    CHECK_EQ(events[1]["sub_type"].get<std::string>(), std::string("group_bot_permission_change"));
+    CHECK_EQ(events[1]["user_id"].get<int64_t>(), int64_t(3889000000));
+    GroupState saved;
+    saved.snapshot = json::parse(store->groupInfo("G1").botState);
+    CHECK(saved.authorized("recall_others_message"));
+    CHECK(saved.authorized("remove_member"));
+    CHECK_EQ(store->groupInfo("G1").botRole, std::string("admin"));
+    // 机器人自己的成员 OpenID 不占用户号码（操作者 OWNER 占一个）。
+    CHECK_EQ(store->number(Kind::user, "PROBE2"), usersBefore + 2);
+    // 取消管理员：group_admin unset，权限清空。
+    relay->bot()->dispatch("GROUP_MEMBER_ROLE_CHANGE", json{{"timestamp", 102}, {"group_openid", "G1"}, {"member_openid", "BOTMEMBER"},
+        {"member_role", "member"}, {"previous_member_role", "admin"}}, "r3");
+    CHECK_EQ(events[2]["sub_type"].get<std::string>(), std::string("unset"));
+    saved.snapshot = json::parse(store->groupInfo("G1").botState);
+    CHECK(!saved.authorized("remove_member"));
+
+    // 群主：群资料给出 owner_openid 后，成员角色与 get_group_info 都认得。
+    store->rememberMember("G1", "OWNER", "member");
+    store->rememberMember("G1", "U1", "owner");
+    Store::GroupInfo info; info.memberCount = 42; info.owner = "OWNER";
+    store->rememberGroupInfo("G1", info);
+    CHECK_EQ(store->member("G1", "OWNER")->role, std::string("owner"));
+    CHECK_EQ(store->member("G1", "U1")->role, std::string("member"));
+    json got;
+    relay->handle("get_group_info", json{{"group_id", store->number(Kind::group, "G1")}}, [&](json r) { got = r; });
+    CHECK_EQ(got["data"]["member_count"].get<int64_t>(), int64_t(42));
+    CHECK_EQ(got["data"]["owner_id"].get<int64_t>(), store->number(Kind::user, "OWNER"));
+    CHECK_EQ(store->groupInfo("G1").botRole, std::string("member"));
+}
+
+TEST(GroupRepliesShareFiftySequenceNumbers) {
+    PassiveReplies passive;
+    for (int i = 1; i <= 50; ++i) CHECK_EQ(passive.reserveGroupSeq("M"), i);
+    CHECK_EQ(passive.reserveGroupSeq("M"), 0);
+    CHECK_EQ(passive.reserveGroupSeq("N"), 1);
+    passive.exhaustGroup("N");
+    CHECK_EQ(passive.reserveGroupSeq("N"), 0);
+    CHECK(Bot::replyExhausted(json{{"error_code", 40034128}}));
+    CHECK(Bot::replyExhausted(json{{"error_code", 304103}}));
+    CHECK(!Bot::replyExhausted(json{{"error_code", 40034001}}));
+}
+
 TEST(OldConfigMigratesToBotsAndConnections) {
     const auto old = json::parse(R"({"bot":{"app_id":"A","app_secret":"S"},"onebot":{"access_token":"T","message_format":"string",
         "servers":[{"type":"http","host":"127.0.0.1","port":5700}],"http_post":[{"url":"http://x/","secret":"K"}],

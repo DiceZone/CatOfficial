@@ -230,6 +230,11 @@ function SidePanel({ peer, loading, onMember, onBind }: { peer?: ChatPeer; loadi
             <dt className="text-muted-foreground">{t('chat.number')}</dt><dd className="truncate text-right font-mono">{peer.number}</dd>
             <dt className="text-muted-foreground">{t('chat.bound')}</dt><dd className="truncate text-right">{bound}</dd>
             <dt className="text-muted-foreground">{t('chat.bot_role')}</dt><dd className="text-right">{t(`chat.role_${peer.bot_role || 'unknown'}`)}</dd>
+            {peer.owner && <><dt className="text-muted-foreground">{t('chat.owner')}</dt><dd className="truncate text-right">{peer.owner.name || peer.owner.number}</dd></>}
+            {(peer.bot_role === 'admin' || peer.bot_role === 'owner') && peer.bot_permissions && <>
+              <dt className="text-muted-foreground">{t('chat.bot_permissions')}</dt>
+              <dd className="text-right">{peer.bot_permissions.filter((p) => p.group_authorized).map((p) => t(`chat.permission_${p.permission}`, { defaultValue: p.permission })).join(t('chat.list_separator')) || t('chat.permission_none')}</dd>
+            </>}
           </dl>
         </section>
         <section className="flex min-h-0 flex-1 flex-col">

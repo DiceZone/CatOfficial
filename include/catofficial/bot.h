@@ -56,12 +56,19 @@ public:
     };
 
     /// 被动回复窗口（官方文档，2026-11-17 更新）：单聊消息 60 分钟内可回 4 次；群消息 60 分钟内
-    /// 可回 5 次（机器人开发者是群主或管理员时为 50 次，这里无从得知，按 5 次算）。
+    /// 可回 5 次，机器人开发者是群主或管理员时为 50 次。这里无从得知开发者身份，按 50 次分配
+    /// msg_seq，由 QQ 判定；收到额度用尽的错误码后不再借用这条消息。
     /// 群消息的 msg_id 也可用来私聊回复发送者（须是机器人好友），与群回复共用次数。
     static constexpr std::time_t kDirectReplyWindow = 60 * 60;
     static constexpr int kDirectReplyLimit = 4;
     static constexpr std::time_t kGroupReplyWindow = 60 * 60;
-    static constexpr int kGroupReplyLimit = 5;
+    static constexpr int kGroupReplyLimit = 50;
+
+    /// 被动回复额度用尽或消息已过期的错误码。
+    static bool replyExhausted(const json& result) {
+        const auto code = result.value("error_code", int64_t(0));
+        return code == 40034128 || code == 40034005 || code == 304103;
+    }
 
     static std::shared_ptr<Bot> create(Options options, Handlers handlers) {
         return std::shared_ptr<Bot>(new Bot(std::move(options), std::move(handlers)));
@@ -116,30 +123,44 @@ public:
     void send(const Target& target, json body, const std::string& replyTo, api::Callback cb) {
         if (target.id.empty() || target.scene == Scene::none) { cb(api::result(false, 0, "发送目标无效")); return; }
         if (!body.contains("msg_type")) body["msg_type"] = body.contains("markdown") ? 2 : body.contains("media") ? 7 : 0;
-        std::string msgId = replyTo;
+        // replyTo 为单个 '\0' 表示不做被动回复（额度用尽或借用被拒后的重发），也不用事件 ID。
+        const bool activeOnly = replyTo == std::string(1, '\0');
+        const bool picked = replyTo.empty();
         bool viaGroup = false;
-        if (msgId.empty()) msgId = latestReplyable(target, viaGroup);
-        else countReply(msgId);
-        if (viaGroup) {
-            // 用群消息私聊回复要求对方是机器人好友；不是好友会被拒，这时改按主动消息再发一次。
-            auto retry = body;
-            auto self = shared_from_this();
-            body["msg_id"] = msgId;
-            body["msg_seq"] = passive_.nextSeq(msgId);
-            call(drogon::Post, messagesPath(target), body, [self, target, retry, cb = std::move(cb)](json result) mutable {
-                if (result.value("ok", false)) { cb(std::move(result)); return; }
-                self->call(drogon::Post, messagesPath(target), retry, std::move(cb));
-            });
-            return;
-        }
+        std::string msgId = activeOnly ? std::string() : picked ? latestReplyable(target, viaGroup) : replyTo;
+        if (!picked && !activeOnly) countReply(msgId);
+        const bool groupSeq = !msgId.empty() && target.scene != Scene::channel && (viaGroup || isGroupMessage(msgId, target));
+        const auto plain = body;
         if (!msgId.empty()) {
             body["msg_id"] = msgId;
-            if (target.scene != Scene::channel) body["msg_seq"] = passive_.nextSeq(msgId);
-        } else if (target.scene != Scene::channel) {
+            if (target.scene != Scene::channel) {
+                const int seq = groupSeq ? passive_.reserveGroupSeq(msgId) : passive_.nextSeq(msgId);
+                if (!seq) {
+                    if (!picked) { cb(api::result(false, 0, "群消息被动回复额度已用尽")); return; }
+                    send(target, plain, std::string(1, '\0'), std::move(cb));
+                    return;
+                }
+                body["msg_seq"] = seq;
+            }
+        } else if (target.scene != Scene::channel && !activeOnly) {
             const auto eventId = passive_.takeEvent(conversationKey(target));
             if (!eventId.empty()) body["event_id"] = eventId;
         }
-        call(drogon::Post, messagesPath(target), body, std::move(cb));
+        auto self = shared_from_this();
+        call(drogon::Post, messagesPath(target), body,
+            [self, target, plain, msgId, picked, viaGroup, groupSeq, cb = std::move(cb)](json result) mutable {
+                if (result.value("ok", false) || msgId.empty()) { cb(std::move(result)); return; }
+                const bool exhausted = groupSeq && replyExhausted(result);
+                if (exhausted) self->passive_.exhaustGroup(msgId);
+                // 自动选中的消息额度用尽：改用事件 ID 或主动消息再发一次。
+                // 借用群消息私聊要求对方是机器人好友；不是好友会被拒，这时也改按主动消息再发。
+                if ((exhausted && picked) || viaGroup) {
+                    self->send(target, plain, std::string(1, '\0'), std::move(cb));
+                    return;
+                }
+                if (exhausted) result["message"] = "群消息被动回复已过期或额度已用尽";
+                cb(std::move(result));
+            });
     }
 
     void sendText(const Target& target, const std::string& text, const std::string& replyTo, api::Callback cb) {
@@ -195,7 +216,7 @@ private:
     }
 
     struct Replyable { std::string messageId; std::time_t at = 0; bool group = false; };
-    struct Usage { int used = 0; std::time_t at = 0; };
+    struct Usage { int used = 0; std::time_t at = 0; bool group = false; };
 
     void rememberMessage(const event::MessageEvent& message) {
         if (message.scene != Scene::direct && message.scene != Scene::group) return;
@@ -205,7 +226,7 @@ private:
         std::lock_guard lock(replyMu_);
         latest_[conversationKey({message.scene, message.targetId})] = r;
         if (r.group && !message.senderId.empty()) groupSenders_[message.senderId] = r;
-        uses_.try_emplace(message.id, Usage{0, now});
+        uses_.try_emplace(message.id, Usage{0, now, r.group});
         if (now - usesSweptAt_ >= 600) {
             for (auto it = uses_.begin(); it != uses_.end(); ) if (now - it->second.at > kGroupReplyWindow) it = uses_.erase(it); else ++it;
             for (auto it = groupSenders_.begin(); it != groupSenders_.end(); ) if (now - it->second.at > kGroupReplyWindow) it = groupSenders_.erase(it); else ++it;
@@ -217,6 +238,12 @@ private:
         auto it = uses_.find(messageId);
         if (it != uses_.end()) ++it->second.used;
     }
+    /// 明确指定回复的消息是不是群消息：收到过就按记录，没记录按发送目标判断。
+    bool isGroupMessage(const std::string& messageId, const Target& target) {
+        std::lock_guard lock(replyMu_);
+        auto it = uses_.find(messageId);
+        return it != uses_.end() && it->second.at ? it->second.group : target.scene == Scene::group;
+    }
     /// 选一条还能被动回复的消息并记一次使用；viaGroup 表示私聊时借用了对方的群消息。
     std::string latestReplyable(const Target& target, bool& viaGroup) {
         viaGroup = false;
@@ -225,11 +252,12 @@ private:
         const auto now = std::time(nullptr);
         auto usable = [&](const Replyable& r) {
             const auto window = r.group ? kGroupReplyWindow : kDirectReplyWindow;
-            const auto limit = r.group ? kGroupReplyLimit : kDirectReplyLimit;
             if (now - r.at > window) return false;
+            // 群消息的次数记在 msg_seq 里（群内与借用私聊共用），发送时才分配。
+            if (r.group) return passive_.peekSeq(r.messageId) <= kGroupReplyLimit;
             auto& u = uses_[r.messageId];
             if (u.at == 0) u.at = r.at;
-            if (u.used >= limit) return false;
+            if (u.used >= kDirectReplyLimit) return false;
             ++u.used;
             return true;
         };

@@ -21,7 +21,7 @@ CatOfficial 把 QQ 官方机器人转接为标准 OneBot V11，让原本面向 O
 官方机器人已开放的能力会原样中继；官方后续开放新能力，CatOfficial 随之跟进。转接时处理好 OneBot 开发者关心的细节：
 
 - 数字形式的 `user_id` / `group_id`，已做官民绑定的用户与群沿用原 QQ 号与群号
-- 历史消息索引：引用回复、`get_msg`、撤回都能用；被动回复所需的 `msg_id` 自动补全（60 分钟内的消息；私聊某人时，没有私聊消息可回也会借用他在群里发的消息，按官方规则须是机器人好友）
+- 历史消息索引：引用回复、`get_msg`、撤回都能用；被动回复所需的 `msg_id` 自动补全（60 分钟内的消息；私聊某人时，没有私聊消息可回也会借用他在群里发的消息，按官方规则须是机器人好友。群消息按官方上限 50 次分配序号，额度由 QQ 按开发者身份判定，用尽后自动改用事件 ID 或主动消息）
 - 头像地址、昵称与群身份
 
 ## 快速开始
@@ -104,7 +104,8 @@ CatOfficial-beta/
 {
   "bots": [
     { "id": "bot1", "name": "主号", "enabled": true, "type": "official", "app_id": "", "app_secret": "",
-      "mode": "websocket", "subscribe_group_member_events": false, "auto_ack_interactions": true },
+      "mode": "websocket", "subscribe_group_member_events": false, "auto_ack_interactions": true,
+      "force_verify_image_resource": false },
     { "id": "bot2", "name": "", "enabled": true, "type": "onebot", "connection": "reverse", "host": "127.0.0.1", "port": 6800, "token": "" }
   ],
   "connections": [
@@ -121,7 +122,7 @@ CatOfficial-beta/
 }
 ```
 
-机器人的 `name` 留空时显示机器人昵称。OneBot 机器人的 `connection` 为 `reverse`（默认，在 NapCat 里添加 WebSocket 客户端连 `ws://host:port/`）或 `forward`（填 `url`，CatOfficial 去连它）。连接的 `bots` 为空表示服务全部官方机器人。Webhook 入口默认挂在面板端口上，`standalone` 为 true 时单独监听 `port`。旧版的单机器人配置（`bot` + `onebot`）启动时会自动转成上面的格式。
+机器人的 `name` 留空时显示机器人昵称。`force_verify_image_resource` 为 true 时，Markdown 里的图片转存失败会让整条消息发送失败（默认关闭，保持官方默认行为）。OneBot 机器人的 `connection` 为 `reverse`（默认，在 NapCat 里添加 WebSocket 客户端连 `ws://host:port/`）或 `forward`（填 `url`，CatOfficial 去连它）。连接的 `bots` 为空表示服务全部官方机器人。Webhook 入口默认挂在面板端口上，`standalone` 为 true 时单独监听 `port`。旧版的单机器人配置（`bot` + `onebot`）启动时会自动转成上面的格式。
 
 数据固定放在配置文件旁的 `data` 目录：数据库 `catofficial.db`、自定义回复 `replies.json`、图片缓存 `cache/images`。聊天记录默认保留 365 天，图片缓存默认保留 7 天（官方给的图片地址会过期，面板显示缓存下来的副本），`0` 表示不删除聊天记录、不缓存图片。主人的 `bot_id` 必须填：同一个用户在不同官方机器人下的 OpenID 各不相同。
 
@@ -185,10 +186,10 @@ CatOfficial 状态
 | 动作 | 说明 |
 |---|---|
 | `send_private_msg` / `send_group_msg` / `send_msg` | 文字、@、引用、图片、语音、视频、文件；图片可用 URL、`base64://`、本地路径 |
-| `delete_msg` | 撤回机器人发出的消息 |
+| `delete_msg` | 撤回消息：机器人自己的消息；机器人是群管理员且群主授权时，也能撤回普通成员的消息。已被撤回的按成功返回 |
 | `get_msg` | 取回收发过的消息；引用 CatOfficial 没见过的旧消息时，按官方带来的内容补建索引 |
-| `get_login_info` / `get_stranger_info` / `get_friend_list` | 好友列表为私聊过的用户 |
-| `get_group_info` / `get_group_list` / `get_group_member_info` / `get_group_member_list` | 来自收到过的消息与事件 |
+| `get_login_info` / `get_stranger_info` / `get_friend_list` | 好友列表为私聊过的用户；`get_stranger_info` 查官方「获取用户基本信息」，另给 `allow_proactive_msg`（是否接收主动消息），非好友时用见过的资料 |
+| `get_group_info` / `get_group_list` / `get_group_member_info` / `get_group_member_list` | 来自收到过的消息与事件；群资料另给 `owner_id`（群主）与 `bot_role`（机器人身份） |
 | `set_group_kick` / `set_group_ban` / `set_group_add_request` | 需要机器人有对应的官方群管权限 |
 | `get_status` / `get_version_info` / `can_send_image` / `can_send_record` | |
 
@@ -211,6 +212,8 @@ CatOfficial 状态
 | 成员入群 / 退群 | `notice.group_increase`（approve）/ `notice.group_decrease`（leave） |
 | 添加好友 | `notice.friend_add` |
 | 加群申请 | `request.group`（add） |
+| 机器人被设为 / 取消管理员 | `notice.group_admin`（set / unset），`user_id` 为机器人，`bot_state` 为机器人在群里的状态与管理权限 |
+| 机器人主动消息开关、接收范围、管理权限变更 | `notice.qq_official`（`group_bot_proactive_msg_change` 等），另带 `bot_state` |
 | 其他（主动消息开关、按钮互动、订阅状态、频道事件等） | `notice.qq_official`，`sub_type` 为官方事件名的小写，原始数据在 `data` |
 
 ## Windows 托盘
@@ -283,6 +286,7 @@ target_link_libraries(your-target PRIVATE catofficial::core)
 | `catofficial/media.h` | 富媒体 URL 直传与本地文件分片上传 |
 | `catofficial/webhook.h` | Webhook 验签、回调地址验证与按 AppID 分派 |
 | `catofficial/reply_state.h` | 被动回复序号与事件去重 |
+| `catofficial/group_state.h` | 机器人在群里的状态（身份、管理权限），合并查询结果与状态事件 |
 | `catofficial/protocol.h` | 字段解析、WebSocket 订阅的 intents |
 | `catofficial/message.h` | 官方消息格式（表情、图片地址等） |
 

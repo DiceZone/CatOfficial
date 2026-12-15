@@ -27,6 +27,7 @@ struct BotConfig {
     bool webhook = false;              // false：WebSocket 方式；true：Webhook 方式（官方文档的两种事件接收方式）
     bool subscribeGroupMemberEvents = false;
     bool autoAckInteractions = true;
+    bool forceVerifyImageResource = false;   // Markdown 图片转存失败时整条消息失败（官方 force_verify_image_resource）
     // onebot：reverse 为反向 WebSocket（它连 CatOfficial 的 host:port），forward 为正向（CatOfficial 连它的 url）
     std::string connection = "reverse";
     std::string host = "127.0.0.1";
@@ -214,6 +215,7 @@ inline Config parseConfig(const nlohmann::json& input) {
         bot.webhook = b.value("mode", std::string("websocket")) == "webhook";   // websocket（旧值 gateway）/ webhook
         bot.subscribeGroupMemberEvents = b.value("subscribe_group_member_events", false);
         bot.autoAckInteractions = b.value("auto_ack_interactions", true);
+        bot.forceVerifyImageResource = b.value("force_verify_image_resource", false);
         bot.url = b.value("url", std::string());
         bot.token = b.value("token", std::string());
         // 旧配置只有 url（正向）；新配置默认反向
