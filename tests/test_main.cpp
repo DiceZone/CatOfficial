@@ -261,6 +261,45 @@ TEST(UpgradeRejectionKeepsTheStatusLine) {
     CHECK_EQ(GatewaySocket::upgradeFailure(std::string(300, 'x')).size(), std::size_t(120));
 }
 
+TEST(ReceiveScopeUsesOuterEventForGroupReplies) {
+    const json data{{"group_openid","room"},{"op_member_openid","op"},{"recv_msg_setting","mention_and_context"}};
+    auto notice = event::parseNotice("GROUP_BOT_RECV_SCOPE_CHANGE", data, "new", "bot", "app");
+    CHECK(notice.replyScene == event::Scene::group);
+    CHECK_EQ(notice.replyTarget, std::string("room"));
+    CHECK_EQ(notice.eventId, std::string("new"));
+    CHECK(!notice.dedupKey.empty());
+    for (const auto* old : {"GROUP_MSG_RECEIVE","GROUP_MSG_REJECT","GROUP_DEL_ROBOT","GROUP_BOT_PERMISSION_CHANGE"})
+        CHECK(event::parseNotice(old, data, "old", "bot", "app").replyTarget.empty());
+}
+
+TEST(SuggestPromptSegmentsKeepOrderAndRejectWrongScene) {
+    auto plan = onebot::plan(onebot::parseCq("结果[CQ:suggest_prompt,text=.r][CQ:suggest_prompt,text=.help]"), false, {});
+    CHECK_EQ(plan.suggestions.size(), size_t(2));
+    CHECK_EQ(plan.suggestions.at(1).at("text").get<std::string>(), std::string(".help"));
+    json body{{"msg_type",0},{"content",plan.text},{"suggest_prompt",plan.suggestions}};
+    CHECK(protocol::validateSuggestions(body, true, false).empty());
+    CHECK(!protocol::validateSuggestions(body, false, false).empty());
+    CHECK(!protocol::validateSuggestions(body, true, true).empty());
+    body["input_state"] = 20;
+    CHECK(protocol::validateSuggestions(body, true, true).empty());
+}
+
+TEST(PlatformRetryNeedsAnExplicitCodeAndStableMessageIdentity) {
+    using api::Retry;
+    const std::string path = "/v2/users/u/messages";
+    const json body{{"msg_id","m"},{"msg_seq",1}};
+    CHECK(api::retryFor(40011027,drogon::Post,path,body,0,false) == Retry::refresh);
+    CHECK(api::retryFor(40011027,drogon::Post,path,body,1,true) == Retry::stop);
+    for (auto code : {0, 40054004, 40034145, 40054013, 40034105, 40034005, 49999999, 60000000})
+        CHECK(api::retryFor(code,drogon::Post,path,body,0,false) == Retry::stop);
+    CHECK(api::retryFor(50000000,drogon::Post,path,body,0,false) == Retry::backoff);
+    CHECK(api::retryFor(59999999,drogon::Get,"/users/@me",{},1,false) == Retry::backoff);
+    CHECK(api::retryFor(50000001,drogon::Post,path,body,2,false) == Retry::stop);
+    CHECK(api::retryFor(50000001,drogon::Post,path,{},0,false) == Retry::stop);
+    CHECK(api::retryFor(50000001,drogon::Post,path,{{"msg_id","m"}},0,false) == Retry::stop);
+    CHECK(api::retryFor(50000001,drogon::Post,"/v2/menu",body,0,false) == Retry::stop);
+}
+
 TEST(BotDeduplicatesAndRemembersPassiveEvents) {
     int messages = 0, notices = 0;
     Bot::Handlers h;
@@ -343,6 +382,46 @@ TEST(RelayEmitsOneBotMessageEvents) {
     CHECK_EQ(events[1]["post_type"].get<std::string>(), std::string("request"));
     CHECK_EQ(events[1]["flag"].get<std::string>(), std::string("G1|U9|R1"));
     CHECK_EQ(events[1]["comment"].get<std::string>(), std::string("我是希亚"));
+}
+
+TEST(OfficialNudgesBecomeOneBotPokeNotices) {
+    const auto path = tempDb("nudges");
+    auto store = std::make_shared<Store>(utf8(path));
+    BotConfig cfg; cfg.id = "b1"; cfg.appId = "APP"; cfg.appSecret = "SECRET";
+    std::vector<json> events;
+    Relay::Hooks hooks;
+    hooks.emit = [&](const json& e) { events.push_back(e); };
+    auto relay = std::make_shared<Relay>(cfg, store, nullptr, hooks);
+    relay->init();
+    auto bot = relay->bot();
+    bot->setIdentityForTest("BOT", "3889000000");
+    json group = {{"id", "gm"}, {"message_type", 104}, {"content", ".r"}, {"group_openid", "G"},
+                  {"author", {{"member_openid", "U"}}},
+                  {"nudge", {{"from", {{"member_openid", "U"}, {"username", "小华"}}},
+                             {"to", {{"member_openid", "BOT_MEMBER"}, {"is_you", true}}}, {"action", "戳一戳"}}}};
+    bot->dispatch("GROUP_AT_MESSAGE_CREATE", group, "ev1");
+    group["message_scene"] = {{"ext", {"msg_idx=other"}}};
+    bot->dispatch("GROUP_MESSAGE_CREATE", group, "ev2");
+    CHECK_EQ(events.size(), std::size_t(1));
+    CHECK(events.at(0)["post_type"] == "notice");
+    CHECK(events[0]["notice_type"] == "notify");
+    CHECK(events[0]["sub_type"] == "poke");
+    CHECK(events[0]["target_id"] == 3889000000LL);
+    CHECK(events[0]["user_id"] == store->number(Kind::user, "U"));
+    CHECK(events[0]["group_id"] == store->number(Kind::group, "G"));
+    CHECK(!events[0].contains("raw_message"));
+    group["id"] = "other";
+    group["nudge"]["to"] = {{"id", "OTHER"}, {"is_you", false}};
+    bot->dispatch("GROUP_MESSAGE_CREATE", group, "ev3");
+    CHECK(events.at(1)["target_id"] == store->number(Kind::user, "OTHER"));
+    const json direct = {{"id", "dm"}, {"message_type", 104}, {"nudge", {
+        {"from", {{"user_openid", "F"}}}, {"to", {{"user_openid", "BOT_OPENID"}}}}}};
+    bot->dispatch("C2C_MESSAGE_CREATE", direct, "ev4");
+    CHECK(events.at(2)["target_id"] == events[2]["self_id"]);
+    CHECK(events[2]["user_id"] == store->number(Kind::user, "F"));
+    CHECK(!events[2].contains("group_id"));
+    bot->dispatch("C2C_MESSAGE_CREATE", {{"message_type", 104}, {"content", ".r"}}, "ev5");
+    CHECK_EQ(events.size(), std::size_t(3));
 }
 
 TEST(GroupStateEventsBecomeAdminNoticesAndPersist) {

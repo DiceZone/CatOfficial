@@ -324,6 +324,7 @@ struct OutPlan {
     std::vector<OutMedia> media;
     json markdown;               // 扩展段 markdown：{content} 或模板
     json keyboard;               // 扩展段 keyboard
+    json suggestions = json::array();  // 每个 suggest_prompt 段提供一条建议
     std::vector<std::string> skipped;   // 官方没有对应能力、被略过的消息段类型
     bool empty() const { return text.empty() && media.empty() && markdown.is_null(); }
 };
@@ -393,6 +394,7 @@ inline OutPlan plan(const json& segments, bool group, const OutResolver& resolve
         else if (type == "file") { if (auto m = mediaSource(data, media::kFile)) out.media.push_back(*m); }
         else if (type == "markdown") out.markdown = data.contains("content") && data["content"].is_string() ? json{{"content", data["content"]}} : data;
         else if (type == "keyboard") out.keyboard = data;
+        else if (type == "suggest_prompt") out.suggestions.push_back({{"text", data.value("text", json())}});
         else if (type == "face") out.skipped.push_back(type);
         else out.skipped.push_back(type);
     }

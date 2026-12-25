@@ -67,7 +67,7 @@ public:
     /// 被动回复额度用尽或消息已过期的错误码。
     static bool replyExhausted(const json& result) {
         const auto code = result.value("error_code", int64_t(0));
-        return code == 40034128 || code == 40034005 || code == 304103;
+        return api::exhaustedReply(code);
     }
 
     static std::shared_ptr<Bot> create(Options options, Handlers handlers) {
@@ -97,8 +97,16 @@ public:
 
     /// 调用任意开放平台接口，结果见 api::checkedResponse。
     void call(drogon::HttpMethod method, const std::string& path, const json& body, api::Callback cb, double timeout = 0.0) {
-        if (accessToken().empty()) { cb(api::result(false, 0, "尚未取得 AccessToken")); return; }
-        api::call(method, path, body, accessToken(), std::move(cb), timeout, logger(""));
+        if (method == drogon::Post && body.contains("suggest_prompt")) {
+            const bool stream = path.ends_with("/stream_messages");
+            const bool direct = path.starts_with("/v2/users/") && (stream || path.ends_with("/messages"));
+            if (auto error = protocol::validateSuggestions(body, direct, stream); !error.empty()) {
+                cb(api::result(false, 0, error)); return;
+            }
+        }
+        auto s = currentSession();
+        if (!s) { cb(api::result(false, 0, "尚未取得 AccessToken")); return; }
+        s->call(method, path, body, std::move(cb), timeout);
     }
 
     webhook::Reply acceptWebhook(const std::string& timestamp, const std::string& signature, const std::string& raw) {
@@ -123,41 +131,31 @@ public:
     void send(const Target& target, json body, const std::string& replyTo, api::Callback cb) {
         if (target.id.empty() || target.scene == Scene::none) { cb(api::result(false, 0, "发送目标无效")); return; }
         if (!body.contains("msg_type")) body["msg_type"] = body.contains("markdown") ? 2 : body.contains("media") ? 7 : 0;
-        // replyTo 为单个 '\0' 表示不做被动回复（额度用尽或借用被拒后的重发），也不用事件 ID。
-        const bool activeOnly = replyTo == std::string(1, '\0');
-        const bool picked = replyTo.empty();
+        if (auto error = protocol::validateSuggestions(body, target.scene == Scene::direct, false); !error.empty()) {
+            cb(api::result(false, 0, error)); return;
+        }
         bool viaGroup = false;
-        std::string msgId = activeOnly ? std::string() : picked ? latestReplyable(target, viaGroup) : replyTo;
-        if (!picked && !activeOnly) countReply(msgId);
+        const auto msgId = replyTo.empty() ? latestReplyable(target, viaGroup) : replyTo;
+        if (!replyTo.empty()) countReply(msgId);
         const bool groupSeq = !msgId.empty() && target.scene != Scene::channel && (viaGroup || isGroupMessage(msgId, target));
-        const auto plain = body;
         if (!msgId.empty()) {
             body["msg_id"] = msgId;
             if (target.scene != Scene::channel) {
                 const int seq = groupSeq ? passive_.reserveGroupSeq(msgId) : passive_.nextSeq(msgId);
-                if (!seq) {
-                    if (!picked) { cb(api::result(false, 0, "群消息被动回复额度已用尽")); return; }
-                    send(target, plain, std::string(1, '\0'), std::move(cb));
-                    return;
-                }
+                if (!seq) { cb(api::result(false, 0, "群消息被动回复额度已用尽")); return; }
                 body["msg_seq"] = seq;
             }
-        } else if (target.scene != Scene::channel && !activeOnly) {
+        } else if (target.scene != Scene::channel) {
             const auto eventId = passive_.takeEvent(conversationKey(target));
             if (!eventId.empty()) body["event_id"] = eventId;
         }
         auto self = shared_from_this();
         call(drogon::Post, messagesPath(target), body,
-            [self, target, plain, msgId, picked, viaGroup, groupSeq, cb = std::move(cb)](json result) mutable {
+            [self, msgId, groupSeq, cb = std::move(cb)](json result) mutable {
                 if (result.value("ok", false) || msgId.empty()) { cb(std::move(result)); return; }
                 const bool exhausted = groupSeq && replyExhausted(result);
                 if (exhausted) self->passive_.exhaustGroup(msgId);
-                // 自动选中的消息额度用尽：改用事件 ID 或主动消息再发一次。
-                // 借用群消息私聊要求对方是机器人好友；不是好友会被拒，这时也改按主动消息再发。
-                if ((exhausted && picked) || viaGroup) {
-                    self->send(target, plain, std::string(1, '\0'), std::move(cb));
-                    return;
-                }
+                // 平台已经拒绝的请求不得换成主动消息再次投递。
                 if (exhausted) result["message"] = "群消息被动回复已过期或额度已用尽";
                 cb(std::move(result));
             });
@@ -196,8 +194,11 @@ public:
             if (handlers_.message) handlers_.message(*message);
             return;
         }
+        if (event::isMessage(type)) return; // 格式错误的戳一戳不能改按普通通知投递
         auto notice = event::parseNotice(type, d, eventId, self, options_.appId);
         if (!notice.dedupKey.empty() && !dedup_.acceptOnce(notice.dedupKey)) return;
+        if (type == "GROUP_DEL_ROBOT") passive_.takeEvent(conversationKey({Scene::group, notice.groupId}));
+        if (type == "FRIEND_DEL") passive_.takeEvent(conversationKey({Scene::direct, notice.userId}));
         if (!notice.replyTarget.empty()) passive_.rememberEvent(conversationKey({notice.replyScene, notice.replyTarget}), eventId);
         if (handlers_.notice) handlers_.notice(notice);
     }

@@ -26,6 +26,11 @@ struct Mention {
     json raw;
 };
 
+struct Nudge {
+    std::string recipientId, action;
+    bool toSelf = false;
+};
+
 struct MessageEvent {
     std::string type;              // 原始事件名，如 GROUP_AT_MESSAGE_CREATE
     std::string eventId;           // 外层事件 ID
@@ -46,6 +51,7 @@ struct MessageEvent {
     std::string unionGroupOpenId;  // 群消息：union_group_openid（绑定了第三方应用时才有效）
     std::string content;           // 群消息已去掉指向本机器人的 <@…> 与首尾空白
     std::vector<Mention> mentions; // 群消息的 mentions，按原顺序
+    std::optional<Nudge> nudge;    // 104：发起人仍用 senderId，展示文案不得当成指令。
     std::string quotedMessageId;   // message_reference.message_id（旧格式）
     /// 本消息的引用索引（message_scene.ext 的 msg_idx，形如 REFIDX_…）。
     /// 引用回复时官方按它指认消息，机器人自己发的消息则在发送响应的 ext_info.ref_idx 里。
@@ -106,9 +112,32 @@ inline std::optional<MessageEvent> parseMessage(const std::string& type, const j
     if (e.id.empty()) e.id = eventId;
     e.time = protocol::eventTime(d, std::time(nullptr));
     e.author = protocol::object(d, "author");
+    const bool direct = type == "C2C_MESSAGE_CREATE";
+    if (d.contains("message_type") && protocol::asInteger(d.at("message_type")) == 104) {
+        const auto nudge = protocol::object(d, "nudge");
+        const auto from = protocol::object(nudge, "from");
+        const auto to = protocol::object(nudge, "to");
+        const auto key = direct ? "user_openid" : "member_openid";
+        const auto openId = [key](const json& u) {
+            auto id = protocol::text(u, key);
+            return id.empty() ? protocol::text(u, "id") : id;
+        };
+        const auto actor = openId(from), recipient = openId(to), author = openId(e.author);
+        if (type == "AT_MESSAGE_CREATE" || text(d, "id").empty() || actor.empty() || recipient.empty()
+            || (!author.empty() && actor != author) || actor == selfId || actor == recipient
+            || (from.contains("is_you") && from.at("is_you") == true)
+            || (!direct && text(d, "group_openid").empty())) return std::nullopt;
+        // 群成员 OpenID 可与登录 ID 不同。私聊只有对方和当前机器人。
+        const bool toSelf = to.contains("is_you") ? to.at("is_you") == true : direct || recipient == selfId;
+        if (direct && !toSelf) return std::nullopt;
+        e.nudge = Nudge{recipient, text(nudge, "action"), toSelf};
+        for (const char* field : {"username", "member_nickname", "union_openid"})
+            if (text(e.author, field).empty() && !text(from, field).empty()) e.author[field] = from.at(field);
+        e.author[key] = actor;
+    }
     e.username = text(e.author, "username");
     e.avatar = text(e.author, "avatar");
-    e.content = text(d, "content");
+    if (!e.nudge) e.content = text(d, "content");
     e.messageIndex = protocol::sceneValue(d, "msg_idx");
     e.quotedIndex = protocol::sceneValue(d, "ref_msg_idx");
     if (d.contains("msg_elements") && d["msg_elements"].is_array()) {
@@ -177,7 +206,10 @@ inline std::optional<MessageEvent> parseMessage(const std::string& type, const j
     if (!providerId.empty()) {
         std::string target = text(d, type == "AT_MESSAGE_CREATE" ? "channel_id" : "group_openid");
         if (type == "C2C_MESSAGE_CREATE") target = e.targetId;
-        e.dedupKey = appId + '\x1f' + type + '\x1f' + target + '\x1f' + providerId + '\x1f' + e.messageIndex;
+        // 两种群事件可投递同一次戳一戳，按会话和平台消息 ID 去重。
+        const auto kind = e.nudge && !direct ? "GROUP_NUDGE" : type;
+        e.dedupKey = appId + '\x1f' + kind + '\x1f' + target + '\x1f' + providerId;
+        if (!e.nudge) e.dedupKey += '\x1f' + e.messageIndex;
     }
     return e;
 }
@@ -201,7 +233,7 @@ inline Notice parseNotice(const std::string& type, const json& data, const std::
         n.groupId = text(data, "group_openid");
         n.userId = selfId;
         n.operatorId = text(data, "op_member_openid");
-        replyTo(Scene::group, n.groupId);
+        if (type == "GROUP_ADD_ROBOT") replyTo(Scene::group, n.groupId);
     } else if (type == "FRIEND_ADD" || type == "FRIEND_DEL") {
         n.userId = text(data, "openid");
         if (type == "FRIEND_ADD") replyTo(Scene::direct, n.userId);
@@ -213,10 +245,8 @@ inline Notice parseNotice(const std::string& type, const json& data, const std::
         n.operatorId = text(data, "op_member_openid");
         n.userId = text(data, type == "GROUP_MEMBER_ROLE_CHANGE" ? "member_openid" : "bot_openid");
         if (!eventId.empty()) n.dedupKey = appId + '\x1f' + type + '\x1f' + n.groupId + '\x1f' + eventId;
-    } else if (type == "GROUP_MSG_RECEIVE" || type == "GROUP_MSG_REJECT") {
-        n.groupId = text(data, "group_openid");
-        n.operatorId = text(data, "op_member_openid");
-        if (type == "GROUP_MSG_RECEIVE") replyTo(Scene::group, n.groupId);
+        // 2026-12-18：旧开关事件已下线。用接收范围变更的外层事件 ID 回复。
+        if (type == "GROUP_BOT_RECV_SCOPE_CHANGE") replyTo(Scene::group, n.groupId);
     } else if (type == "GROUP_JOIN_REQUEST") {
         n.groupId = text(data, "group_openid");
         n.userId = text(data, "member_openid");

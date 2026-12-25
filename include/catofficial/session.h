@@ -25,6 +25,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
+#include <vector>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -148,10 +150,19 @@ public:
 
     Session(Options options, Hooks hooks) : options_(std::move(options)), hooks_(std::move(hooks)) {}
 
-    /// 更换配置。AppID 变化时作废已有 Token。
+    /// 整个重试过程复用原请求体（包括 msg_id、msg_seq 和流式分片序号）。
+    void call(drogon::HttpMethod method, const std::string& path, const json& body, api::Callback done, double timeout = 0) {
+        auto request = std::make_shared<Request>(Request{method, path, body, std::move(done), timeout, generation_.load()});
+        attempt(request);
+    }
+
+    /// 更换配置。AppID 或密钥变化时作废已有 Token。
     void configure(Options options) {
         std::lock_guard lock(mu_);
-        if (options.appId != options_.appId) { accessToken_.clear(); tokenExpiresAt_ = {}; }
+        if (options.appId != options_.appId || options.appSecret != options_.appSecret) {
+            ++generation_;
+            accessToken_.clear(); tokenExpiresAt_ = {};
+        }
         options_ = std::move(options);
     }
 
@@ -169,6 +180,7 @@ public:
     /// 停止计时器与 WebSocket；之后到达的回调全部丢弃。
     void stop() {
         stopping_ = true;
+        ++generation_;
         reconnectAfterToken_ = false;
         if (heartbeatTimer_) { drogon::app().getLoop()->invalidateTimer(*heartbeatTimer_); heartbeatTimer_.reset(); }
         if (accessTokenTimer_) { drogon::app().getLoop()->invalidateTimer(*accessTokenTimer_); accessTokenTimer_.reset(); }
@@ -210,27 +222,89 @@ private:
         return !accessToken_.empty() && Clock::now() + std::chrono::seconds(30) < tokenExpiresAt_;
     }
 
-    void fetchAccessToken() {
+    struct Request {
+        drogon::HttpMethod method;
+        std::string path;
+        json body;
+        api::Callback done;
+        double timeout;
+        uint64_t generation;
+        unsigned retries = 0;
+        bool refreshed = false;
+    };
+
+    void attempt(const std::shared_ptr<Request>& request) {
+        const auto token = accessToken();
+        if (stopping_ || generation_ != request->generation || token.empty()) {
+            request->done(api::result(false, 0, "QQ 连接已停止、配置已更换或尚未取得 AccessToken")); return;
+        }
+        api::call(request->method, request->path, request->body, token,
+            [self = shared_from_this(), request, token](json result) {
+                const auto retry = api::retryFor(result.value("error_code", int64_t(0)), request->method, request->path,
+                                                 request->body, request->retries, request->refreshed);
+                if (retry == api::Retry::stop || self->stopping_ || self->generation_ != request->generation) {
+                    request->done(std::move(result)); return;
+                }
+                ++request->retries;
+                if (retry == api::Retry::refresh) {
+                    request->refreshed = true;
+                    self->fetchAccessToken(token, [self, request, result = std::move(result)](bool ok) mutable {
+                        if (ok) self->attempt(request); else request->done(std::move(result));
+                    });
+                    return;
+                }
+                static thread_local std::mt19937 rng(std::random_device{}());
+                const double delay = (1u << (request->retries - 1)) + std::uniform_real_distribution<double>(0, 0.4)(rng);
+                drogon::app().getLoop()->runAfter(delay, [self, request] { self->attempt(request); });
+            }, request->timeout, hooks_.log);
+    }
+
+    // 多条并发请求遇到同一个失效凭证时，只取一次新凭证。
+    using RefreshDone = std::function<void(bool)>;
+    void fetchAccessToken(const std::string& rejected = {}, RefreshDone done = {}) {
         auto self = shared_from_this();
         std::string appId, secret;
-        { std::lock_guard lock(mu_); appId = options_.appId; secret = options_.appSecret; }
+        uint64_t generation;
+        {
+            std::unique_lock lock(mu_);
+            if (done && !accessToken_.empty() && accessToken_ != rejected) {
+                lock.unlock(); done(true); return;
+            }
+            if (done) refreshWaiters_.push_back(std::move(done));
+            if (fetchingToken_) return;
+            fetchingToken_ = true;
+            generation = generation_;
+            appId = options_.appId;
+            secret = options_.appSecret;
+        }
         auto r = drogon::HttpRequest::newHttpRequest();
         r->setMethod(drogon::Post);
         r->setPath("/app/getAppAccessToken");
         r->setContentTypeCode(drogon::CT_APPLICATION_JSON);
         r->addHeader("Host", api::kHost);
         r->setBody(json{{"appId", appId}, {"clientSecret", secret}}.dump());
-        api::httpsSend(api::kHost, r, [self](drogon::ReqResult rr, const drogon::HttpResponsePtr& resp) {
-            if (self->stopping_) return;
+        api::httpsSend(api::kHost, r, [self, generation](drogon::ReqResult rr, const drogon::HttpResponsePtr& resp) {
             session_rules::TokenReply reply;
             if (rr != drogon::ReqResult::Ok || !resp) reply.error = "获取 AccessToken 失败（" + api::httpsFailure(rr) + "）";
             else reply = session_rules::parseTokenReply(static_cast<int>(resp->statusCode()), std::string(resp->body()));
-            if (reply.token.empty()) { self->tokenFailed(reply.error); return; }
+            std::vector<RefreshDone> waiting;
+            bool current;
             {
                 std::lock_guard lock(self->mu_);
-                self->accessToken_ = reply.token;
-                self->tokenExpiresAt_ = Clock::now() + std::chrono::seconds(reply.expiresIn);
+                self->fetchingToken_ = false;
+                waiting.swap(self->refreshWaiters_);
+                current = !self->stopping_ && generation == self->generation_;
+                if (current && !reply.token.empty()) {
+                    self->accessToken_ = reply.token;
+                    self->tokenExpiresAt_ = Clock::now() + std::chrono::seconds(reply.expiresIn);
+                }
             }
+            for (auto& notify : waiting) notify(current && !reply.token.empty());
+            if (!current) {
+                if (!self->stopping_) self->fetchAccessToken();
+                return;
+            }
+            if (reply.token.empty()) { self->tokenFailed(reply.error); return; }
             self->notifiedTokenFailure_ = false;
             if (self->tokenFailures_.exchange(0) > 0) self->log(LogLevel::info, "QQOfficial AccessToken 已重新取得");
             self->scheduleToken(reply.expiresIn > 300 ? reply.expiresIn - 300 : 60);
@@ -396,6 +470,9 @@ private:
     Options options_;
     Hooks hooks_;
     std::string accessToken_;
+    std::atomic<uint64_t> generation_{0};
+    bool fetchingToken_ = false;
+    std::vector<RefreshDone> refreshWaiters_;
     Clock::time_point tokenExpiresAt_{};
     std::atomic<bool> stopping_{false};
     std::atomic<int> tokenFailures_{0}, reconnectStreak_{0};

@@ -134,6 +134,31 @@ inline json actions() {
         "qq_material_pin"});
 }
 
+/// QQ 单聊自动建议。校验先于领取被动回复序号，不替用户截短指令。
+inline std::string validateSuggestions(const json& body, bool direct, bool stream) {
+    if (!body.contains("suggest_prompt")) return {};
+    if (!direct) return "suggest_prompt 仅支持单聊。";
+    if (stream) {
+        if (!body.contains("input_state") || !body["input_state"].is_number_integer() || body["input_state"] != 20)
+            return "流式消息仅在 input_state 为 20 的结束分片支持 suggest_prompt。";
+    } else {
+        const auto type = body.contains("msg_type") ? integer(body, "msg_type", -1) : 0;
+        if ((body.contains("msg_type") && !body["msg_type"].is_number_integer()) || (type != 0 && type != 2)
+            || body.contains("card") || body.contains("media") || body.contains("ark"))
+            return "suggest_prompt 仅支持文本和 Markdown 消息。";
+    }
+    const auto& items = body["suggest_prompt"];
+    if (!items.is_array() || items.empty() || items.size() > 3) return "suggest_prompt 需要 1 至 3 条自动建议。";
+    for (const auto& item : items) {
+        if (!item.contains("text") || !item["text"].is_string()) return "自动建议 text 必须为字符串。";
+        const auto& s = item["text"].get_ref<const std::string&>();
+        if (s.find_first_not_of(" \t\r\n\v\f") == std::string::npos || s.size() > 80
+            || std::count_if(s.begin(), s.end(), [](unsigned char c) { return (c & 0xc0) != 0x80; }) > 20)
+            return "每条自动建议须为 1 至 20 个字符。";
+    }
+    return {};
+}
+
 inline std::string validate(const std::string& action, const json& params) {
     if (!params.is_object()) return "params 必须为 JSON 对象。";
     for (const char* field : {"groupId", "userOpenId", "memberOpenId", "strategyId", "panelId", "messageId", "guildId", "channelId", "interactionId", "cursor", "scope", "op", "callbackData", "imageId"}) {
@@ -141,6 +166,14 @@ inline std::string validate(const std::string& action, const json& params) {
         if (it != params.end() && (!it->is_string() || it->get_ref<const std::string&>().size() > 4096)) return std::string(field) + " 必须为字符串，且长度不超过 4096 字节。";
     }
     if (params.contains("body") && !params["body"].is_object()) return "body 必须为 JSON 对象。";
+    if (action == "qq_stream_message" && (!text(params, "groupId").empty() || text(params, "userOpenId").empty()))
+        return "流式消息仅支持单聊，请指定 userOpenId。";
+    if (params.contains("body") && params["body"].contains("suggest_prompt")) {
+        const bool stream = action == "qq_stream_message";
+        if (!stream && action != "qq_send_message" && action != "qq_wakeup_message") return "该动作不支持 suggest_prompt。";
+        const bool direct = text(params, "groupId").empty() && !text(params, "userOpenId").empty();
+        if (auto error = validateSuggestions(params["body"], direct, stream); !error.empty()) return error;
+    }
     if (action == "qq_material_upload") {
         const auto file = text(params, "fileName"), data = text(params, "base64");
         if (file.empty() || file.size() > 255 || file.find_first_of("/\\\r\n") != std::string::npos) return "请提供图片文件名。";

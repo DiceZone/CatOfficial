@@ -125,6 +125,24 @@ inline json checkedResponse(int status, const json& data) {
 
 using Callback = std::function<void(json result)>;
 
+// 只有平台明确给出的两类错误能重试。网络超时、裸 HTTP 5xx 均不能确认是否已投递。
+enum class Retry { stop, refresh, backoff };
+inline Retry retryFor(int64_t code, drogon::HttpMethod method, const std::string& path, const json& body,
+                      unsigned retries, bool refreshed) {
+    if (retries >= 2) return Retry::stop;
+    if (code == 40011027 && !refreshed) return Retry::refresh;
+    if (code < 50000000 || code > 59999999) return Retry::stop;
+    if (method == drogon::Get) return Retry::backoff;
+    if (method == drogon::Post && (path.ends_with("/messages") || path.ends_with("/stream_messages"))
+        && !protocol::text(body, "msg_id").empty() && body.contains("msg_seq") && body["msg_seq"].is_number_integer())
+        return Retry::backoff;
+    return Retry::stop;
+}
+
+inline bool exhaustedReply(int64_t code) {
+    return code == 40034128 || code == 40034005 || code == 304103;
+}
+
 inline const char* methodName(drogon::HttpMethod method) {
     switch (method) {
         case drogon::Get: return "GET";
@@ -151,7 +169,7 @@ inline void call(drogon::HttpMethod method, const std::string& path,
         request->setPath(query.empty() ? path : path + "?" + query);
     } else {
         request->setPath(path);
-        if (!body.is_null() && !body.empty()) request->setBody(body.dump());
+        if (!body.is_null() && !body.empty()) request->setBody(body.dump(-1, ' ', false, json::error_handler_t::replace));
     }
     request->setContentTypeCode(drogon::CT_APPLICATION_JSON);
     request->addHeader("Host", kHost);

@@ -355,6 +355,15 @@ private:
             if (group) store_->rememberMember(peerOpenId, m.id, "");
         }
         const auto self = selfId();
+        if (e.nudge) {
+            const auto recipient = e.nudge->toSelf ? self : store_->number(Kind::user, e.nudge->recipientId);
+            json poke{{"time", e.time}, {"self_id", self}, {"post_type", "notice"},
+                      {"notice_type", "notify"}, {"sub_type", "poke"}, {"user_id", userId},
+                      {"target_id", recipient}, {"action", e.nudge->action}};
+            if (group) poke["group_id"] = store_->number(Kind::group, peerOpenId);
+            emit(poke);
+            return;
+        }
         auto segments = onebot::incomingSegments(e, self, resolver());
         Store::Message record;
         record.officialId = e.id;
@@ -534,6 +543,9 @@ private:
             say(LogLevel::debug, "官方不支持的消息段已略过：" + list);
         }
         if (job->plan.empty()) { job->done(failed(1400, "消息为空，或只包含官方不支持的消息段")); return; }
+        if (!job->plan.suggestions.empty() && (p->scene != Scene::direct || !job->plan.media.empty())) {
+            job->done(failed(1400, "自动建议仅支持单聊文本和 Markdown 消息")); return;
+        }
         job->mix = job->plan.markdown.is_null() && job->plan.media.size() == 1
             && job->plan.media[0].fileType == media::kImage && !job->plan.text.empty();
         say(LogLevel::info, "发 " + where + "：" + onebot::plainText(segments));
@@ -547,6 +559,7 @@ private:
             }
             else body = json{{"content", job->plan.text}, {"msg_type", 0}};
             if (!job->plan.keyboard.is_null()) body["keyboard"] = job->plan.keyboard;
+            if (!job->plan.suggestions.empty()) body["suggest_prompt"] = job->plan.suggestions;
             if (!job->reference.is_null()) body["message_reference"] = job->reference;
             auto self = shared_from_this();
             bot_->send(job->target, body, job->replyTo, [self, job](json result) {
