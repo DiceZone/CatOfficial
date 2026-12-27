@@ -66,6 +66,7 @@ struct Notice {
     std::string type, eventId;
     int64_t time = 0;
     std::string groupId, userId, operatorId;
+    std::string messageId;                         // PUBLIC_MESSAGE_DELETE 等撤回事件的原消息 ID
     /// 本事件的 ID 可在 5 分钟内代替 msg_id 做被动回复的会话；replyTarget 为空表示不可用。
     Scene replyScene = Scene::none;
     std::string replyTarget;
@@ -240,6 +241,28 @@ inline Notice parseNotice(const std::string& type, const json& data, const std::
     } else if (type == "GROUP_MEMBER_ADD" || type == "GROUP_MEMBER_REMOVE") {
         n.groupId = text(data, "group_openid");
         n.userId = text(data, "member_openid");
+        n.operatorId = text(data, "op_member_openid");
+    } else if (type == "PUBLIC_MESSAGE_DELETE") {
+        const auto msg = protocol::object(data, "message");
+        const auto msgAuthor = protocol::object(msg, "author");
+        const auto opUser = protocol::object(data, "op_user");
+        n.messageId = text(msg, "id");
+        if (n.messageId.empty()) n.messageId = text(data, "message_id");
+        if (n.messageId.empty()) n.messageId = text(data, "id");
+        n.groupId = text(msg, "group_openid");
+        if (n.groupId.empty()) n.groupId = text(data, "group_openid");
+        n.guildId = text(msg, "guild_id");
+        if (n.guildId.empty()) n.guildId = text(data, "guild_id");
+        n.channelId = text(msg, "channel_id");
+        if (n.channelId.empty()) n.channelId = text(data, "channel_id");
+        n.userId = text(msgAuthor, "member_openid");
+        if (n.userId.empty()) n.userId = text(msgAuthor, "id");
+        if (n.userId.empty()) n.userId = text(data, "member_openid");
+        if (n.userId.empty()) n.userId = text(data, "user_id");
+        n.operatorId = text(opUser, "member_openid");
+        if (n.operatorId.empty()) n.operatorId = text(opUser, "id");
+        if (n.operatorId.empty()) n.operatorId = text(data, "op_member_openid");
+        if (n.operatorId.empty()) n.operatorId = n.userId;
     } else if (isGroupStateChange(type)) {
         n.groupId = text(data, "group_openid");
         n.operatorId = text(data, "op_member_openid");

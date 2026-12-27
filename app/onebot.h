@@ -10,9 +10,12 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <functional>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,7 +23,7 @@
 namespace catofficial::app::onebot {
 using json = nlohmann::json;
 
-// ── CQ 码 ──────────────────────────────────────────────────
+// ── CQ 码（与 NapCat helper/cqcode.ts 1:1 对齐）────────────────
 
 inline std::string escape(std::string_view text, bool param) {
     std::string out;
@@ -37,49 +40,70 @@ inline std::string escape(std::string_view text, bool param) {
     return out;
 }
 
+/// 单遍反转义（等价于 NapCat 先换 &#91;/&#93;/&#44;、最后换 &amp;，避免二次反转义）。
 inline std::string unescape(std::string_view text) {
     std::string out;
     out.reserve(text.size());
     for (std::size_t i = 0; i < text.size();) {
-        if (text[i] == '&') {
-            if (text.substr(i, 5) == "&amp;") { out += '&'; i += 5; continue; }
-            if (text.substr(i, 5) == "&#91;") { out += '['; i += 5; continue; }
-            if (text.substr(i, 5) == "&#93;") { out += ']'; i += 5; continue; }
-            if (text.substr(i, 5) == "&#44;") { out += ','; i += 5; continue; }
+        if (text[i] == '&' && i + 5 <= text.size()) {
+            const auto sv = text.substr(i, 5);
+            if (sv == "&#91;") { out += '['; i += 5; continue; }
+            if (sv == "&#93;") { out += ']'; i += 5; continue; }
+            if (sv == "&#44;") { out += ','; i += 5; continue; }
+            if (sv == "&amp;") { out += '&'; i += 5; continue; }
         }
         out += text[i++];
     }
     return out;
 }
 
+inline bool isCqWordChar(unsigned char ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_';
+}
+
 inline json text(const std::string& value) { return json{{"type", "text"}, {"data", {{"text", value}}}}; }
 
-/// 把 CQ 码字符串拆成消息段。不完整的 [CQ: 原样当文字。
+/// 把 CQ 码字符串拆成消息段（严格匹配 NapCat `/\[CQ:(\w+)((,\w+=[^,\]]*)*)]/`）。
+/// 畸形或不完整的 [CQ:... 原样作为文本并与相邻文本合并。
 inline json parseCq(const std::string& raw) {
     json out = json::array();
+    if (raw.empty()) return out;
     std::string pending;
-    auto flush = [&] { if (!pending.empty()) { out.push_back(text(unescape(pending))); pending.clear(); } };
+    auto flush = [&] {
+        if (!pending.empty()) {
+            out.push_back(text(unescape(pending)));
+            pending.clear();
+        }
+    };
     for (std::size_t i = 0; i < raw.size();) {
         if (raw.compare(i, 4, "[CQ:") == 0) {
-            const auto end = raw.find(']', i);
-            if (end != std::string::npos) {
-                const std::string body = raw.substr(i + 4, end - i - 4);
-                const auto comma = body.find(',');
-                const std::string type = body.substr(0, comma);
-                if (!type.empty()) {
+            std::size_t p = i + 4;
+            const std::size_t typeStart = p;
+            while (p < raw.size() && isCqWordChar(static_cast<unsigned char>(raw[p]))) ++p;
+            const std::size_t typeEnd = p;
+            if (typeEnd > typeStart) {
+                bool valid = true;
+                std::vector<std::pair<std::string, std::string>> attrs;
+                while (p < raw.size() && raw[p] == ',') {
+                    ++p;
+                    const std::size_t keyStart = p;
+                    while (p < raw.size() && isCqWordChar(static_cast<unsigned char>(raw[p]))) ++p;
+                    const std::size_t keyEnd = p;
+                    if (keyEnd == keyStart || p >= raw.size() || raw[p] != '=') {
+                        valid = false;
+                        break;
+                    }
+                    ++p; // '='
+                    const std::size_t valStart = p;
+                    while (p < raw.size() && raw[p] != ',' && raw[p] != ']') ++p;
+                    attrs.emplace_back(raw.substr(keyStart, keyEnd - keyStart), unescape(std::string_view(raw).substr(valStart, p - valStart)));
+                }
+                if (valid && p < raw.size() && raw[p] == ']') {
                     flush();
                     json data = json::object();
-                    std::size_t p = comma == std::string::npos ? body.size() : comma + 1;
-                    while (p < body.size()) {
-                        const auto next = body.find(',', p);
-                        const std::string pair = body.substr(p, next == std::string::npos ? std::string::npos : next - p);
-                        const auto eq = pair.find('=');
-                        if (eq != std::string::npos) data[pair.substr(0, eq)] = unescape(pair.substr(eq + 1));
-                        if (next == std::string::npos) break;
-                        p = next + 1;
-                    }
-                    out.push_back(json{{"type", type}, {"data", data}});
-                    i = end + 1;
+                    for (auto& [k, v] : attrs) data[k] = std::move(v);
+                    out.push_back(json{{"type", raw.substr(typeStart, typeEnd - typeStart)}, {"data", std::move(data)}});
+                    i = p + 1;
                     continue;
                 }
             }
@@ -94,11 +118,14 @@ inline std::string dataText(const json& value) {
     if (value.is_string()) return value.get<std::string>();
     if (value.is_number_integer()) return std::to_string(value.get<int64_t>());
     if (value.is_number_unsigned()) return std::to_string(value.get<uint64_t>());
+    if (value.is_number_float()) return value.dump();
     if (value.is_boolean()) return value.get<bool>() ? "true" : "false";
     if (value.is_null()) return {};
     return value.dump();
 }
 
+/// 编码消息段数组为 CQ 字符串（匹配 NapCat `encodeCQCode`：text 不转义逗号；
+/// 非 text 忽略 null 与空串，保留 0 与 false，对象用 JSON.stringify 后转义）。
 inline std::string toCq(const json& segments) {
     std::string out;
     if (!segments.is_array()) return out;
@@ -106,9 +133,20 @@ inline std::string toCq(const json& segments) {
         if (!seg.is_object()) continue;
         const auto type = seg.value("type", std::string());
         const auto data = seg.contains("data") && seg["data"].is_object() ? seg["data"] : json::object();
-        if (type == "text") { out += escape(dataText(data.value("text", json(""))), false); continue; }
+        if (type == "text") {
+            out += escape(dataText(data.value("text", json(""))), false);
+            continue;
+        }
         out += "[CQ:" + type;
-        for (const auto& item : data.items()) out += "," + item.key() + "=" + escape(dataText(item.value()), true);
+        for (const auto& item : data.items()) {
+            const auto& v = item.value();
+            if (v.is_null()) continue;
+            std::string encoded;
+            if (v.is_object()) encoded = v.dump();
+            else encoded = dataText(v);
+            if (encoded.empty()) continue;
+            out += "," + item.key() + "=" + escape(encoded, true);
+        }
         out += "]";
     }
     return out;
@@ -141,15 +179,19 @@ inline std::string plainText(const json& segments) {
     return out;
 }
 
-/// 记入消息索引前去掉 base64 内容（图片本体可能有几 MB），只留一个标记。
+/// 记入消息索引前去掉内联 base64 内容（图片本体可能有几 MB），只留一个标记。
 inline json withoutInlineData(const json& segments) {
     json out = segments;
     if (!out.is_array()) return out;
     for (auto& seg : out) {
         if (!seg.is_object() || !seg.contains("data") || !seg["data"].is_object()) continue;
         auto& data = seg["data"];
-        for (const char* key : {"file", "url"})
-            if (data.contains(key) && data[key].is_string() && data[key].get<std::string>().rfind("base64://", 0) == 0) data[key] = "base64://";
+        for (const char* key : {"file", "url", "path"}) {
+            if (!data.contains(key) || !data[key].is_string()) continue;
+            const auto& s = data[key].get_ref<const std::string&>();
+            if (s.rfind("base64://", 0) == 0) data[key] = "base64://";
+            else if (s.rfind("data:", 0) == 0 && s.find(";base64,") != std::string::npos) data[key] = "base64://";
+        }
     }
     return out;
 }
@@ -182,10 +224,12 @@ inline json attachmentSegment(const json& attachment) {
     if (url.empty()) return nullptr;
     const auto mime = protocol::text(attachment, "content_type");
     const auto name = protocol::text(attachment, "filename");
-    json data{{"file", url}, {"url", url}};
-    if (attachment.contains("size")) data["file_size"] = attachment["size"];
+    const auto attId = protocol::text(attachment, "id");
+    json data{{"file", name.empty() ? url : name}, {"url", url}};
+    if (attachment.contains("size") && !attachment["size"].is_null()) data["file_size"] = dataText(attachment["size"]);
     if (mime.rfind("image/", 0) == 0 || mime.empty()) {
-        data["subType"] = 0;
+        data["sub_type"] = 0;
+        data["summary"] = "";
         return json{{"type", "image"}, {"data", data}};
     }
     if (mime == "voice" || mime.rfind("audio/", 0) == 0) {
@@ -194,8 +238,8 @@ inline json attachmentSegment(const json& attachment) {
         return json{{"type", "record"}, {"data", data}};
     }
     if (mime.rfind("video/", 0) == 0) return json{{"type", "video"}, {"data", data}};
-    data["file"] = name.empty() ? url : name;
-    data["name"] = name;
+    data["file_id"] = !attId.empty() ? attId : (name.empty() ? url : name);
+    if (!name.empty()) data["name"] = name;
     return json{{"type", "file"}, {"data", data}};
 }
 
@@ -233,6 +277,14 @@ inline std::size_t parseMention(std::string_view text, std::string& openId, bool
     return 0;
 }
 
+inline std::string normalizeIncomingLineEndings(std::string s) {
+    // 匹配 NapCat：仅含 CR 换行时转为 LF
+    if (s.find('\n') == std::string::npos && s.find('\r') != std::string::npos) {
+        std::replace(s.begin(), s.end(), '\r', '\n');
+    }
+    return s;
+}
+
 inline json incomingSegments(const event::MessageEvent& e, int64_t selfNumber, const Resolver& resolve) {
     json out = json::array();
     if ((!e.quotedIndex.empty() || !e.quotedMessageId.empty()) && resolve.quoted) {
@@ -259,12 +311,7 @@ inline json incomingSegments(const event::MessageEvent& e, int64_t selfNumber, c
     std::string pending;
     auto flush = [&] {
         if (pending.empty()) return;
-        // 剥离 @ 之后常留下前导空格，去掉它，避免「 .r」这样的指令。
-        if (out.empty() || out.back().value("type", std::string()) != "text") {
-            const auto first = pending.find_first_not_of(' ');
-            pending = first == std::string::npos ? std::string() : pending.substr(first);
-        }
-        if (!pending.empty()) out.push_back(text(pending));
+        out.push_back(text(normalizeIncomingLineEndings(std::move(pending))));
         pending.clear();
     };
     const std::string& content = e.content;
@@ -283,7 +330,7 @@ inline json incomingSegments(const event::MessageEvent& e, int64_t selfNumber, c
                         }
                     }
                     if (url.empty()) out.push_back(text("[图片]"));
-                    else out.push_back(json{{"type", "image"}, {"data", {{"file", url}, {"url", url}, {"subType", 1}}}});
+                    else out.push_back(json{{"type", "image"}, {"data", {{"file", url}, {"url", url}, {"sub_type", 1}, {"summary", ""}}}});
                 }
                 p += face->length;
                 continue;
@@ -321,11 +368,13 @@ struct OutMedia {
 struct OutPlan {
     std::string text;            // 群里的 @ 已写成 <@openid>
     int64_t replyId = 0;         // 引用的 OneBot message_id
+    std::string replySeq;        // reply 段提供的 seq 或原始 ID（若有）
     std::vector<OutMedia> media;
     json markdown;               // 扩展段 markdown：{content} 或模板
     json keyboard;               // 扩展段 keyboard
-    json suggestions = json::array();  // 每个 suggest_prompt 段提供一条建议
-    std::vector<std::string> skipped;   // 官方没有对应能力、被略过的消息段类型
+    json suggestions = json::array();   // 每个 suggest_prompt 段提供一条建议
+    std::vector<std::string> skipped;   // 已知 OneBot 段但官方无对应发送能力、被略过
+    std::vector<std::string> unknown;   // 未定义的消息段类型（与 NapCat 一致拒绝）
     bool empty() const { return text.empty() && media.empty() && markdown.is_null(); }
 };
 
@@ -345,28 +394,78 @@ inline std::optional<int64_t> number(const json& value) {
     return std::nullopt;
 }
 
+inline std::string percentDecodeUri(std::string_view s) {
+    std::string out;
+    out.reserve(s.size());
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == '%' && i + 2 < s.size()
+            && std::isxdigit(static_cast<unsigned char>(s[i + 1]))
+            && std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
+            out += static_cast<char>(std::stoi(std::string(s.substr(i + 1, 2)), nullptr, 16));
+            i += 2;
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
+}
+
+inline std::string trimSpaces(std::string_view s) {
+    const auto first = s.find_first_not_of(" \t\r\n");
+    if (first == std::string_view::npos) return {};
+    const auto last = s.find_last_not_of(" \t\r\n");
+    return std::string(s.substr(first, last - first + 1));
+}
+
+/// 严格按 NapCat `handleOb11FileLikeMessage` 优先级：url > file > path（首个非空去空白字符串生效）。
 inline std::optional<OutMedia> mediaSource(const json& data, int fileType) {
-    std::string ref = dataText(data.value("file", json("")));
-    if (ref.empty()) ref = dataText(data.value("url", json("")));
+    std::string ref;
+    for (const char* key : {"url", "file", "path"}) {
+        if (!data.contains(key) || data[key].is_null()) continue;
+        auto candidate = trimSpaces(dataText(data[key]));
+        if (!candidate.empty()) { ref = std::move(candidate); break; }
+    }
     if (ref.empty()) return std::nullopt;
+
     OutMedia m;
     m.fileType = fileType;
     m.name = dataText(data.value("name", json("")));
-    if (ref.rfind("http://", 0) == 0 || ref.rfind("https://", 0) == 0) { m.source = OutMedia::Source::url; m.ref = ref; }
-    else if (ref.rfind("base64://", 0) == 0) { m.source = OutMedia::Source::base64; m.ref = ref.substr(9); }
-    else if (ref.rfind("file:///", 0) == 0) {
+    if (m.name.empty() && data.contains("file") && data["file"].is_string()) {
+        const auto f = trimSpaces(data["file"].get_ref<const std::string&>());
+        if (f.find("://") == std::string::npos && f.find('/') == std::string::npos && f.find('\\') == std::string::npos)
+            m.name = f;
+    }
+
+    if (ref.rfind("http://", 0) == 0 || ref.rfind("https://", 0) == 0) {
+        m.source = OutMedia::Source::url;
+        m.ref = ref;
+    } else if (ref.rfind("base64://", 0) == 0) {
+        m.source = OutMedia::Source::base64;
+        m.ref = ref.substr(9);
+    } else if (ref.rfind("data:", 0) == 0 && ref.find(";base64,") != std::string::npos) {
+        m.source = OutMedia::Source::base64;
+        m.ref = ref.substr(ref.find(";base64,") + 8);
+    } else if (ref.rfind("file:///", 0) == 0) {
         m.source = OutMedia::Source::path;
-        m.ref = ref.substr(8);
+        m.ref = percentDecodeUri(ref.substr(8));
         // file:///C:/x → C:/x；file:///home/x → /home/x
         if (!(m.ref.size() > 1 && m.ref[1] == ':')) m.ref = "/" + m.ref;
-    } else if (ref.rfind("file://", 0) == 0) { m.source = OutMedia::Source::path; m.ref = ref.substr(7); }
-    else { m.source = OutMedia::Source::path; m.ref = ref; }
-    if (m.source == OutMedia::Source::url) {
-        // 有的应用把 URL 放在 url、把文件名放在 file。
-        const auto url = dataText(data.value("url", json("")));
-        if (url.rfind("http", 0) == 0) m.ref = url;
+    } else if (ref.rfind("file://", 0) == 0) {
+        m.source = OutMedia::Source::path;
+        m.ref = percentDecodeUri(ref.substr(7));
+    } else {
+        m.source = OutMedia::Source::path;
+        m.ref = ref;
     }
     return m;
+}
+
+inline bool isKnownSkippedSegment(const std::string& type) {
+    static const std::set<std::string> kKnown{
+        "face", "mface", "dice", "rps", "poke", "xml", "miniapp", "location",
+        "contact", "music", "json", "node", "forward", "share", "onlinefile", "flashtransfer"
+    };
+    return kKnown.count(type) > 0;
 }
 
 inline OutPlan plan(const json& segments, bool group, const OutResolver& resolve) {
@@ -386,7 +485,17 @@ inline OutPlan plan(const json& segments, bool group, const OutResolver& resolve
             else out.text += "<@" + openId + ">";
         }
         else if (type == "reply") {
-            if (const auto id = number(data.value("id", json("")))) out.replyId = *id;
+            if (data.contains("seq") && !data["seq"].is_null()) {
+                const auto seqStr = trimSpaces(dataText(data["seq"]));
+                if (!seqStr.empty()) {
+                    out.replySeq = seqStr;
+                    if (const auto n = number(data["seq"]); n && !out.replyId) out.replyId = *n;
+                }
+            }
+            if (data.contains("id") && !data["id"].is_null()) {
+                if (const auto id = number(data["id"])) out.replyId = *id;
+                else if (out.replySeq.empty()) out.replySeq = trimSpaces(dataText(data["id"]));
+            }
         }
         else if (type == "image") { if (auto m = mediaSource(data, media::kImage)) out.media.push_back(*m); }
         else if (type == "video") { if (auto m = mediaSource(data, media::kVideo)) out.media.push_back(*m); }
@@ -395,8 +504,8 @@ inline OutPlan plan(const json& segments, bool group, const OutResolver& resolve
         else if (type == "markdown") out.markdown = data.contains("content") && data["content"].is_string() ? json{{"content", data["content"]}} : data;
         else if (type == "keyboard") out.keyboard = data;
         else if (type == "suggest_prompt") out.suggestions.push_back({{"text", data.value("text", json())}});
-        else if (type == "face") out.skipped.push_back(type);
-        else out.skipped.push_back(type);
+        else if (isKnownSkippedSegment(type)) out.skipped.push_back(type);
+        else out.unknown.push_back(type);
     }
     return out;
 }

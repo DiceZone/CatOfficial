@@ -55,6 +55,11 @@ public:
 
     void setReplies(std::shared_ptr<ReplyService> replies) { std::lock_guard lock(mu_); replies_ = std::move(replies); }
     std::shared_ptr<ReplyService> replies() const { std::lock_guard lock(mu_); return replies_; }
+    void setLifecycleHooks(std::function<bool()> onRestart, std::function<bool()> onExit) {
+        std::lock_guard lock(mu_);
+        onRestart_ = std::move(onRestart);
+        onExit_ = std::move(onExit);
+    }
     std::time_t startedAt() const { return started_; }
 
     void init() {
@@ -138,21 +143,45 @@ public:
     void emitTo(const std::string& connId, const std::string& botId, const json& event) { dispatch(&connId, botId, event); }
     void emit(const std::string& botId, const json& event) { dispatch(nullptr, botId, event); }
 
-    /// 字符串格式的连接：把 message 换成 CQ 码。
+    /// 字符串/数组格式的连接：转换消息体并同步 message_format（顶层事件、data、data.messages[]、data[].lastestMsg）。
     static json formatted(const json& value, bool asString) {
-        if (!asString) return value;
         json out = value;
-        auto convert = [](json& obj) {
-            if (obj.is_object() && obj.contains("message") && obj["message"].is_array()) obj["message"] = onebot::toCq(obj["message"]);
+        auto convert = [asString](json& obj) {
+            if (!obj.is_object() || !obj.contains("message")) return;
+            const bool isMessageObj = obj["message"].is_array() || obj.contains("message_format");
+            if (!isMessageObj) return;
+            if (asString) {
+                if (obj["message"].is_array()) {
+                    const auto raw = obj.contains("raw_message") && obj["raw_message"].is_string()
+                        ? obj["raw_message"].get<std::string>()
+                        : event::trim(onebot::toCq(obj["message"]));
+                    obj["message"] = raw;
+                }
+                obj["message_format"] = "string";
+            } else if (obj["message"].is_array() && !obj.contains("message_format")) {
+                obj["message_format"] = "array";
+            }
         };
         convert(out);
-        if (out.contains("data")) convert(out["data"]);
+        if (out.is_object() && out.contains("data")) {
+            auto& data = out["data"];
+            convert(data);
+            if (data.is_object() && data.contains("messages") && data["messages"].is_array()) {
+                for (auto& item : data["messages"]) convert(item);
+            } else if (data.is_array()) {
+                for (auto& item : data) {
+                    convert(item);
+                    if (item.is_object() && item.contains("lastestMsg")) convert(item["lastestMsg"]);
+                }
+            }
+        }
         return out;
     }
 
     // ── 动作路由 ────────────────────────────────────────────
 
-    void handle(const ConnectionConfig& conn, int64_t selfIdHint, const std::string& action, const json& params, Relay::Done done) {
+    void handle(const ConnectionConfig& conn, int64_t selfIdHint, const std::string& action, const json& params,
+                Relay::Done done, Relay::StreamSink streamSink = {}) {
         auto candidates = relaysFor(conn);
         int64_t wanted = selfIdHint;
         if (params.is_object() && params.contains("self_id")) if (const auto n = onebot::number(params["self_id"])) wanted = *n;
@@ -161,7 +190,7 @@ public:
         if (!target && !wanted && !candidates.empty()) target = candidates.front();
         if (!target) { done(Relay::failed(1400, wanted ? "这个连接没有服务 self_id 为 " + std::to_string(wanted) + " 的机器人" : "这个连接还没有可用的官方机器人")); return; }
         const bool asString = conn.messageFormat == "string";
-        target->handle(action, params, [done, asString](json response) { done(formatted(response, asString)); });
+        target->handle(action, params, [done, asString](json response) { done(formatted(response, asString)); }, std::move(streamSink));
     }
 
     webhook::Reply acceptWebhook(const std::string& appId, const std::string& timestamp, const std::string& signature, const std::string& raw) {
@@ -404,6 +433,20 @@ private:
             return self->customReply(relay, e);
         };
         hooks.images = [](const std::vector<std::string>& urls) { ImageCache::get().enqueue(urls); };
+        hooks.restart = [weak]() -> bool {
+            auto self = weak.lock();
+            if (!self) return false;
+            std::function<bool()> fn;
+            { std::lock_guard lock(self->mu_); fn = self->onRestart_; }
+            return fn ? fn() : false;
+        };
+        hooks.exit = [weak]() -> bool {
+            auto self = weak.lock();
+            if (!self) return false;
+            std::function<bool()> fn;
+            { std::lock_guard lock(self->mu_); fn = self->onExit_; }
+            return fn ? fn() : false;
+        };
         return hooks;
     }
 
@@ -493,6 +536,8 @@ private:
     mutable std::mutex mu_;
     std::time_t started_ = std::time(nullptr);
     std::shared_ptr<ReplyService> replies_;
+    std::function<bool()> onRestart_;
+    std::function<bool()> onExit_;
     Config config_;
     std::shared_ptr<Store> store_;
     Logger log_;

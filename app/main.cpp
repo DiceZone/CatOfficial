@@ -219,6 +219,16 @@ int main(int argc, char** argv) {
 
     auto hub = std::make_shared<Hub>(config, store, log);
     hub->setReplies(std::make_shared<ReplyService>(dataDir / "replies.json"));
+    hub->setLifecycleHooks(
+        [] {
+            WebUi::restartRequested() = true;
+            drogon::app().getLoop()->runAfter(0.2, [] { drogon::app().quit(); });
+            return true;
+        },
+        [] {
+            drogon::app().getLoop()->runAfter(0.2, [] { drogon::app().quit(); });
+            return true;
+        });
     hub->init();
     hub->loadBindings(dataDir / "bindings.json");
     Server::setup(hub);

@@ -1,32 +1,43 @@
 #pragma once
 
-// OneBot V11 的四类连接（照 NapCat 的划分）：
-//   · http_server：HTTP API，/{action}
-//   · ws_server：正向 WebSocket，/ 收事件并调用动作；/event 只收事件；/api 只调用动作
-//   · http_client：HTTP POST 上报，响应体可做快速回复
+// OneBot V11 的五类连接（与 NapCat 1:1 对齐）：
+//   · http_server：HTTP API（/{action}、/ 健康检查、/_events SSE、流式 \r\n\r\n、JSON5、CORS）
+//   · http_sse：HTTP + SSE 服务端（GET /_events 实时推送事件，动作流式帧转发 SSE）
+//   · ws_server：正向 WebSocket（/api 与 /api/ 只收动作，其余路径通用：收发事件 + 动作）
+//   · http_client：HTTP POST 上报，响应体支持 JSON5 快速操作
 //   · ws_client：反向 WebSocket（Universal），每个机器人一条连接，带 X-Self-ID
-// 两类服务端用 IXWebSocket 监听：每个连接一个实例，可以随时启停，改端口也不用重启程序。
+// 正向 WS 用 IXWebSocket 监听，HTTP/SSE 用跨平台流式 TCP 监听：每个连接可随时启停与热重载。
 // drogon 只负责管理面板、头像跳转与官方 Webhook 入口。
 
 #include "hub.h"
+#include "json5.h"
 #include "platform/instance_guard.h"
 
 #include <drogon/WebSocketClient.h>
 #include <drogon/drogon.h>
-#include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXWebSocketServer.h>
 #include <openssl/hmac.h>
+#include <openssl/rand.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstring>
 #include <future>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifndef _WIN32
+#include <poll.h>
+#endif
 
 namespace catofficial::app {
 
@@ -47,6 +58,25 @@ inline std::string hmacSha1Hex(const std::string& key, const std::string& data) 
     std::string hex;
     for (unsigned int i = 0; i < len; ++i) { hex += kHex[out[i] >> 4]; hex += kHex[out[i] & 0xF]; }
     return hex;
+}
+
+/// 生成 11 位随机 base-36 字符串（对齐 NapCat HTTP 缺省 echo）。
+inline std::string randomEcho() {
+    static constexpr char kBase36[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    unsigned char buf[11]{};
+    if (RAND_bytes(buf, sizeof(buf)) != 1) {
+        const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
+        for (std::size_t i = 0; i < sizeof(buf); ++i) buf[i] = static_cast<unsigned char>((now >> ((i % 8) * 8)) ^ (i * 47));
+    }
+    std::string out;
+    out.reserve(11);
+    for (unsigned char b : buf) out += kBase36[b % 36];
+    return out;
+}
+
+inline std::string toLowerAscii(std::string s) {
+    for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return s;
 }
 
 /// URL 百分号解码（+ 视为空格）。
@@ -81,14 +111,30 @@ inline std::pair<std::string, std::map<std::string, std::string>> splitUri(const
     return {path, params};
 }
 
-/// 访问令牌：Authorization: Bearer xxx 或参数 access_token。0 通过，401 缺失，403 不符。
+/// 访问令牌校验（对齐 NapCat：非空查询参数 access_token 优先于 Authorization 头；
+/// 头支持 Bearer <t> / Token <t> / 裸 <t>）。0 通过，401 缺失，403 不符。
 inline int checkToken(const std::string& token, std::string header, const std::map<std::string, std::string>& params) {
     if (token.empty()) return 0;
-    for (const char* prefix : {"Bearer ", "Token "})
-        if (header.rfind(prefix, 0) == 0) { header = header.substr(std::string(prefix).size()); break; }
-    if (header.empty()) if (auto it = params.find("access_token"); it != params.end()) header = it->second;
-    if (header.empty()) return 401;
-    return header == token ? 0 : 403;
+    std::string candidate;
+    if (auto it = params.find("access_token"); it != params.end() && !it->second.empty()) {
+        candidate = it->second;
+    } else if (!header.empty()) {
+        const auto low = toLowerAscii(header);
+        if (low.rfind("bearer ", 0) == 0) header = header.substr(7);
+        else if (low.rfind("token ", 0) == 0) header = header.substr(6);
+        candidate = header;
+    }
+    if (candidate.empty()) return 401;
+    return candidate == token ? 0 : 403;
+}
+
+template <typename HeaderMap>
+inline std::string findHeaderCI(const HeaderMap& headers, const std::string& name) {
+    const auto target = toLowerAscii(name);
+    for (const auto& [k, v] : headers) {
+        if (toLowerAscii(k) == target) return v;
+    }
+    return {};
 }
 
 inline int64_t parseSelfId(const std::string& value) {
@@ -121,21 +167,226 @@ struct ConnectionStats {
 
 class Server;
 
-/// 解析 {action, params, echo} 并执行，响应原样带回 echo。
+/// WebSocket（正向与反向）动作分发：解析 JSON5，按 NapCat 规则映射 retcode / echo / stream-action。
 inline void dispatchAction(const std::shared_ptr<Hub>& hub, const ConnectionConfig& conn, int64_t selfHint, const std::string& message,
                            std::function<void(const std::string&)> reply) {
     using json = nlohmann::json;
-    const auto request = json::parse(message, nullptr, false);
-    if (!request.is_object()) { reply(Relay::failed(1400, "请求不是 JSON 对象").dump()); return; }
-    const json echo = request.contains("echo") ? request["echo"] : json();
-    hub->handle(conn, selfHint, request.value("action", std::string()), request.value("params", json::object()),
-        [reply, echo](json response) {
-            if (!echo.is_null()) response["echo"] = echo;
+    const auto parsed = json5::parse(message);
+    if (!parsed || !parsed->is_object()) {
+        reply(Relay::failed(1400, "json解析失败,请检查数据格式", nullptr).dump());
+        return;
+    }
+    const auto& request = *parsed;
+    const json rawEcho = request.contains("echo") ? request["echo"] : json(nullptr);
+    const json actionEcho = rawEcho.is_null() ? json("") : rawEcho;
+    const std::string action = request.contains("action") && request["action"].is_string()
+        ? request["action"].get<std::string>() : std::string();
+    const json params = request.contains("params") && request["params"].is_object()
+        ? request["params"] : json::object();
+    const bool useStream = Relay::isStreamAction(action);
+
+    Relay::StreamSink streamSink;
+    if (useStream) {
+        streamSink = [reply, actionEcho](const json& packet) {
+            reply(Relay::ok(packet, actionEcho, true).dump());
+        };
+    }
+
+    hub->handle(conn, selfHint, action, params,
+        [reply, rawEcho, actionEcho, useStream](json response) {
+            const int rc = response.value("retcode", 0);
+            if (rc == 1404) {
+                response["echo"] = rawEcho;
+                response["stream"] = "normal-action";
+            } else {
+                if (rc == 100) response["retcode"] = 1200;
+                response["echo"] = actionEcho;
+                if (useStream) {
+                    response["stream"] = "stream-action";
+                    if (response.value("status", std::string()) == "failed")
+                        response["data"] = json{{"type", "error"}, {"data_type", "error"}};
+                } else if (!response.contains("stream")) {
+                    response["stream"] = "normal-action";
+                }
+            }
             reply(response.dump());
-        });
+        }, std::move(streamSink));
 }
 
-// ── 服务端连接（IXWebSocket）────────────────────────────────
+// ── HTTP OneBot 请求处理（与传输层解耦，便于单元测试与流式写出）──
+
+struct HttpRequestData {
+    std::string method;
+    std::string uri;
+    std::map<std::string, std::string> headers; // 小写键
+    std::string body;
+};
+
+struct HttpResponseData {
+    int status = 200;
+    std::string statusText = "OK";
+    std::map<std::string, std::string> headers;
+    std::string body;
+    bool alreadyStreamed = false;
+};
+
+inline void applyCorsHeaders(std::map<std::string, std::string>& headers) {
+    headers["Access-Control-Allow-Origin"] = "*";
+    headers["Access-Control-Allow-Headers"] = "*";
+    headers["Access-Control-Allow-Methods"] = "GET, POST, OPTIONS";
+}
+
+inline HttpResponseData makeHttpJsonResponse(int status, const std::string& statusText, const std::string& body) {
+    HttpResponseData res;
+    res.status = status;
+    res.statusText = statusText;
+    applyCorsHeaders(res.headers);
+    res.headers["Content-Type"] = "application/json; charset=utf-8";
+    res.body = body;
+    return res;
+}
+
+/// 统一处理 HTTP 动作、健康检查、CORS、鉴权与流式响应（对齐 NapCat http-server.ts & OneBotAction.ts）。
+inline HttpResponseData handleHttpAction(
+    const std::shared_ptr<Hub>& hub,
+    const ConnectionConfig& c,
+    const HttpRequestData& request,
+    std::function<void(const std::string&)> streamFrameWriter = {},
+    bool sseRouteStreamToEvents = false,
+    std::function<void(const nlohmann::json&)> sseBroadcast = {}) {
+    using json = nlohmann::json;
+
+    if (request.method == "OPTIONS") {
+        HttpResponseData res;
+        res.status = 204;
+        res.statusText = "No Content";
+        applyCorsHeaders(res.headers);
+        return res;
+    }
+
+    const auto [path, query] = splitUri(request.uri);
+    auto header = [&](const std::string& name) { return findHeaderCI(request.headers, name); };
+
+    // 头像跳转：/avatar/user/{user_id}?s=640
+    if (request.method == "GET" && path.rfind("/avatar/user/", 0) == 0) {
+        const auto n = parseSelfId(path.substr(13));
+        int size = 640;
+        if (auto it = query.find("s"); it != query.end()) size = static_cast<int>(parseSelfId(it->second));
+        if (size != 40 && size != 100 && size != 140 && size != 640) size = 640;
+        std::string url;
+        if (n) for (const auto& r : hub->relays()) { url = r->userAvatar(n, size); if (!url.empty()) break; }
+        HttpResponseData res;
+        applyCorsHeaders(res.headers);
+        if (url.empty()) { res.status = 404; res.statusText = "Not Found"; return res; }
+        res.status = 302; res.statusText = "Found"; res.headers["Location"] = url;
+        return res;
+    }
+
+    if (const int code = checkToken(c.token, header("authorization"), query); code != 0) {
+        return makeHttpJsonResponse(code, code == 401 ? "Unauthorized" : "Forbidden",
+            json{{"message", "token verify failed!"}}.dump());
+    }
+
+    // 根路径 / 健康检查（对齐 NapCat http-server.ts）
+    if (path.empty() || path == "/") {
+        json hello = Relay::ok(json::object(), nullptr);
+        hello["message"] = "NapCat4 Is Running";
+        hello["wording"] = "";
+        return makeHttpJsonResponse(200, "OK", hello.dump());
+    }
+
+    const auto secondSlash = path.find('/', 1);
+    const std::string action = secondSlash == std::string::npos ? path.substr(1) : path.substr(1, secondSlash - 1);
+
+    json params = json::object();
+    const auto contentType = toLowerAscii(header("content-type"));
+    if (request.method == "POST" && !request.body.empty()) {
+        if (contentType.find("application/x-www-form-urlencoded") != std::string::npos) {
+            for (const auto& [k, v] : splitUri("?" + request.body).second) params[k] = v;
+        } else {
+            const auto parsed = json5::parse(request.body);
+            if (!parsed || !parsed->is_object()) {
+                return makeHttpJsonResponse(400, "Bad Request", Relay::failed(400, "Invalid JSON", nullptr).dump());
+            }
+            params = *parsed;
+        }
+    }
+    // 对齐 NapCat：POST 时 URL 查询参数覆盖同名请求体字段
+    for (const auto& [key, value] : query) {
+        if (key == "access_token") continue;
+        params[key] = value;
+    }
+
+    const json realEcho = (params.contains("echo") && !params["echo"].is_null()) ? params["echo"] : json(randomEcho());
+    const bool useStream = Relay::isStreamAction(action);
+
+    std::string streamBuffer;
+    bool wroteLiveFrames = false;
+    Relay::StreamSink streamSink;
+    if (useStream) {
+        streamSink = [&](const json& packet) {
+            const json frame = Relay::ok(packet, realEcho, true);
+            if (sseRouteStreamToEvents && sseBroadcast) {
+                sseBroadcast(frame);
+            } else if (streamFrameWriter) {
+                streamFrameWriter(frame.dump() + "\r\n\r\n");
+                wroteLiveFrames = true;
+            } else {
+                streamBuffer += frame.dump() + "\r\n\r\n";
+            }
+        };
+    }
+
+    auto promise = std::make_shared<std::promise<json>>();
+    auto future = promise->get_future();
+    hub->handle(c, parseSelfId(header("x-self-id")), action, params, [promise](json response) {
+        try { promise->set_value(std::move(response)); } catch (...) {}
+    }, std::move(streamSink));
+
+    json response;
+    if (future.wait_for(std::chrono::seconds(90)) != std::future_status::ready) {
+        response = Relay::failed(200, "动作超时", realEcho, useStream);
+    } else {
+        response = future.get();
+        const int rc = response.value("retcode", 0);
+        if (rc == 0) {
+            response["echo"] = realEcho;
+            response["stream"] = useStream ? "stream-action" : "normal-action";
+        } else if (rc == 1400) {
+            // NapCat HTTP 校验失败：retcode=400, echo=null, data=null, stream="normal-action"
+            response["retcode"] = 400;
+            response["echo"] = nullptr;
+            response["data"] = nullptr;
+            response["stream"] = "normal-action";
+        } else if (rc == 1404) {
+            response["retcode"] = 200;
+            response["echo"] = realEcho;
+            response["data"] = nullptr;
+            response["stream"] = "normal-action";
+        } else {
+            response["retcode"] = 200;
+            response["echo"] = realEcho;
+            response["stream"] = useStream ? "stream-action" : "normal-action";
+            if (useStream) response["data"] = json{{"type", "error"}, {"data_type", "error"}};
+        }
+    }
+
+    if (useStream) {
+        const std::string finalFrame = response.dump() + "\r\n\r\n";
+        if (streamFrameWriter) {
+            streamFrameWriter(finalFrame);
+            HttpResponseData res;
+            res.status = 200;
+            res.statusText = "OK";
+            res.alreadyStreamed = true;
+            return res;
+        }
+        return makeHttpJsonResponse(200, "OK", streamBuffer + finalFrame);
+    }
+    return makeHttpJsonResponse(200, "OK", response.dump());
+}
+
+// ── 服务端连接基类 ──────────────────────────────────────────
 
 class Listener {
 public:
@@ -154,6 +405,8 @@ protected:
     mutable std::mutex mu_;
     ConnectionConfig conn_;
 };
+
+// ── 正向 WebSocket（IXWebSocket）────────────────────────────
 
 class WsListener : public Listener, public std::enable_shared_from_this<WsListener> {
 public:
@@ -195,12 +448,17 @@ private:
         if (msg->type == ix::WebSocketMessageType::Open) {
             const auto c = conn();
             const auto [path, params] = splitUri(msg->openInfo.uri);
-            auto header = [&](const char* name) { auto it = msg->openInfo.headers.find(name); return it == msg->openInfo.headers.end() ? std::string() : it->second; };
-            if (checkToken(c.token, header("Authorization"), params) != 0) { ws->close(1008, "unauthorized"); return; }
+            if (checkToken(c.token, findHeaderCI(msg->openInfo.headers, "Authorization"), params) != 0) {
+                ws->sendText(Relay::failed(1403, "token验证失败", nullptr).dump());
+                ws->close(1008, "unauthorized");
+                return;
+            }
+            // 对齐 NapCat：/api 与 /api/ 只收动作不推事件；其余路径（/、/event 等）均为 Universal
+            const bool isApiOnly = (path == "/api" || path == "/api/");
             client->open = true;
-            client->api = path != "/event";
-            client->events = path != "/api";
-            client->selfHint = parseSelfId(header("X-Self-ID"));
+            client->api = true;
+            client->events = !isApiOnly;
+            client->selfHint = parseSelfId(findHeaderCI(msg->openInfo.headers, "X-Self-ID"));
             if (auto it = params.find("self_id"); !client->selfHint && it != params.end()) client->selfHint = parseSelfId(it->second);
             ConnectionStats::get().clientDelta(c.id, 1);
             if (client->events) {
@@ -221,92 +479,414 @@ private:
     std::unique_ptr<ix::WebSocketServer> server_;
 };
 
+// ── 流式 HTTP & SSE 服务端（http_server / http_sse）──────────
+
 class HttpListener : public Listener, public std::enable_shared_from_this<HttpListener> {
 public:
     using Listener::Listener;
     ~HttpListener() override { stop(); }
 
+    uint16_t boundPort() const { return boundPort_.load(); }
+
     bool start(std::string& error) override {
         const auto c = conn();
-        server_ = std::make_unique<ix::HttpServer>(c.port, c.host, ix::SocketServer::kDefaultTcpBacklog, 256);
-        std::weak_ptr<HttpListener> weak = weak_from_this();
-        server_->setOnConnectionCallback([weak](ix::HttpRequestPtr request, std::shared_ptr<ix::ConnectionState>) -> ix::HttpResponsePtr {
-            auto self = weak.lock();
-            if (!self) return std::make_shared<ix::HttpResponse>(503, "Service Unavailable", ix::HttpErrorCode::Ok, ix::WebSocketHttpHeaders{}, "");
-            return self->handle(*request);
-        });
-        if (portInUse(c.port, c.host)) { error = "端口 " + std::to_string(c.port) + " 已被其他程序占用"; server_.reset(); return false; }
-        const auto result = server_->listen();
-        if (!result.first) { error = result.second; server_.reset(); return false; }
-        server_->start();
+        if (c.port != 0 && portInUse(c.port, c.host)) {
+            error = "端口 " + std::to_string(c.port) + " 已被其他程序占用";
+            return false;
+        }
+#ifdef _WIN32
+        static bool wsaInited = false;
+        if (!wsaInited) { WSADATA w; WSAStartup(MAKEWORD(2, 2), &w); wsaInited = true; }
+#endif
+        const bool ipv6 = c.host.find(':') != std::string::npos;
+        const Sock fd = ::socket(ipv6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+        if (fd == kInvalidSock) { error = "创建监听套接字失败"; return false; }
+
+        int yes = 1;
+        ::setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&yes), sizeof(yes));
+
+        int bindRes = -1;
+        if (ipv6) {
+            sockaddr_in6 addr6{};
+            addr6.sin6_family = AF_INET6;
+            addr6.sin6_port = htons(c.port);
+            if (c.host == "::") addr6.sin6_addr = in6addr_any;
+            else if (inet_pton(AF_INET6, c.host.c_str(), &addr6.sin6_addr) != 1) { closeSock(fd); error = "无效的 IPv6 监听地址"; return false; }
+            bindRes = ::bind(fd, reinterpret_cast<sockaddr*>(&addr6), sizeof(addr6));
+        } else {
+            sockaddr_in addr4{};
+            addr4.sin_family = AF_INET;
+            addr4.sin_port = htons(c.port);
+            const std::string host = (c.host.empty() || c.host == "localhost") ? std::string("127.0.0.1") : c.host;
+            if (host == "0.0.0.0") addr4.sin_addr.s_addr = INADDR_ANY;
+            else if (inet_pton(AF_INET, host.c_str(), &addr4.sin_addr) != 1) { closeSock(fd); error = "无效的 IPv4 监听地址"; return false; }
+            bindRes = ::bind(fd, reinterpret_cast<sockaddr*>(&addr4), sizeof(addr4));
+        }
+        if (bindRes != 0) { closeSock(fd); error = "绑定端口 " + std::to_string(c.port) + " 失败"; return false; }
+        if (::listen(fd, 128) != 0) { closeSock(fd); error = "监听端口失败"; return false; }
+
+        if (ipv6) {
+            sockaddr_in6 bound{};
+            socklen_t len = sizeof(bound);
+            if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &len) == 0) boundPort_ = ntohs(bound.sin6_port);
+        } else {
+            sockaddr_in bound{};
+            socklen_t len = sizeof(bound);
+            if (::getsockname(fd, reinterpret_cast<sockaddr*>(&bound), &len) == 0) boundPort_ = ntohs(bound.sin_port);
+        }
+
+        listenSock_ = fd;
+        stopping_ = false;
+        acceptThread_ = std::thread([this] { acceptLoop(); });
         return true;
     }
 
     void stop() override {
-        if (!server_) return;
-        server_->stop();
-        server_.reset();
+        stopping_ = true;
+        {
+            std::lock_guard lock(sockMu_);
+            if (listenSock_ != kInvalidSock) {
+                shutdownSock(listenSock_);
+                closeSock(listenSock_);
+                listenSock_ = kInvalidSock;
+            }
+            for (const auto& s : activeSocks_) shutdownSock(s);
+        }
+        if (acceptThread_.joinable()) acceptThread_.join();
+        std::vector<Worker> workers;
+        {
+            std::lock_guard lock(workerMu_);
+            workers.swap(workers_);
+        }
+        for (auto& w : workers) if (w.thread.joinable()) w.thread.join();
+        boundPort_ = 0;
     }
 
 private:
-    static ix::HttpResponsePtr respond(int status, const json& body) {
-        ix::WebSocketHttpHeaders headers;
-        headers["Content-Type"] = "application/json; charset=utf-8";
-        return std::make_shared<ix::HttpResponse>(status, status == 200 ? "OK" : "Error", ix::HttpErrorCode::Ok, headers, body.dump());
+#ifdef _WIN32
+    using Sock = SOCKET;
+    static constexpr Sock kInvalidSock = INVALID_SOCKET;
+    static void closeSock(Sock s) { if (s != INVALID_SOCKET) ::closesocket(s); }
+    static void shutdownSock(Sock s) { if (s != INVALID_SOCKET) ::shutdown(s, SD_BOTH); }
+    static int pollSock(Sock s, short events, int timeoutMs) {
+        WSAPOLLFD pfd{}; pfd.fd = s; pfd.events = events;
+        return ::WSAPoll(&pfd, 1, timeoutMs);
+    }
+    static bool sendAll(Sock s, const char* data, std::size_t len) {
+        std::size_t sent = 0;
+        while (sent < len) {
+            const int n = ::send(s, data + sent, static_cast<int>(std::min<std::size_t>(len - sent, 65536)), 0);
+            if (n <= 0) return false;
+            sent += static_cast<std::size_t>(n);
+        }
+        return true;
+    }
+#else
+    using Sock = int;
+    static constexpr Sock kInvalidSock = -1;
+    static void closeSock(Sock s) { if (s >= 0) ::close(s); }
+    static void shutdownSock(Sock s) { if (s >= 0) ::shutdown(s, SHUT_RDWR); }
+    static int pollSock(Sock s, short events, int timeoutMs) {
+        pollfd pfd{}; pfd.fd = s; pfd.events = events;
+        return ::poll(&pfd, 1, timeoutMs);
+    }
+    static bool sendAll(Sock s, const char* data, std::size_t len) {
+        std::size_t sent = 0;
+        while (sent < len) {
+#ifdef MSG_NOSIGNAL
+            const ssize_t n = ::send(s, data + sent, len - sent, MSG_NOSIGNAL);
+#else
+            const ssize_t n = ::send(s, data + sent, len - sent, 0);
+#endif
+            if (n <= 0) return false;
+            sent += static_cast<std::size_t>(n);
+        }
+        return true;
+    }
+#endif
+
+    static constexpr std::size_t kMaxHeaderBytes = 64u * 1024u;
+    static constexpr std::size_t kMaxBodyBytes = 128u * 1024u * 1024u;
+
+    struct SseClient {
+        Sock sock = kInvalidSock;
+        std::mutex writeMu;
+        std::atomic<bool> alive{true};
+        bool sendEvent(const json& ev) {
+            const std::string frame = "data: " + ev.dump() + "\n\n";
+            std::lock_guard lock(writeMu);
+            if (!alive.load()) return false;
+            if (!sendAll(sock, frame.data(), frame.size())) {
+                alive = false;
+                return false;
+            }
+            return true;
+        }
+    };
+
+    void acceptLoop() {
+        while (!stopping_.load()) {
+            const Sock ls = listenSock_;
+            if (ls == kInvalidSock) break;
+            const int ready = pollSock(ls, POLLIN, 100);
+            if (ready <= 0) continue;
+            sockaddr_storage peerAddr{};
+            socklen_t peerLen = sizeof(peerAddr);
+            const Sock client = ::accept(ls, reinterpret_cast<sockaddr*>(&peerAddr), &peerLen);
+            if (client == kInvalidSock) continue;
+            if (stopping_.load()) { closeSock(client); break; }
+#ifdef SO_NOSIGPIPE
+            int noSigPipe = 1;
+            ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
+#endif
+            {
+                std::lock_guard lock(sockMu_);
+                if (activeSocks_.size() >= 256) { closeSock(client); continue; }
+                activeSocks_.insert(client);
+            }
+            std::weak_ptr<HttpListener> weak = weak_from_this();
+            auto doneFlag = std::make_shared<std::atomic<bool>>(false);
+            std::lock_guard lock(workerMu_);
+            for (auto it = workers_.begin(); it != workers_.end();) {
+                if (it->done->load()) {
+                    if (it->thread.joinable()) it->thread.join();
+                    it = workers_.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+            workers_.push_back(Worker{doneFlag, std::thread([weak, client, doneFlag] {
+                if (auto self = weak.lock()) self->serveClient(client);
+                else closeSock(client);
+                doneFlag->store(true);
+            })});
+        }
     }
 
-    ix::HttpResponsePtr handle(const ix::HttpRequest& request) {
-        const auto c = conn();
-        const auto [path, query] = splitUri(request.uri);
-        auto header = [&](const char* name) { auto it = request.headers.find(name); return it == request.headers.end() ? std::string() : it->second; };
+    static bool readHttpRequest(Sock sock, HttpRequestData& out, const std::atomic<bool>& stopping) {
+        std::string raw;
+        raw.reserve(4096);
+        char chunk[4096];
+        std::size_t headerEnd = std::string::npos;
+        while (!stopping.load()) {
+            const int ready = pollSock(sock, POLLIN, 200);
+            if (ready < 0) return false;
+            if (ready == 0) continue;
+            const auto n = ::recv(sock, chunk, sizeof(chunk), 0);
+            if (n <= 0) return false;
+            raw.append(chunk, static_cast<std::size_t>(n));
+            headerEnd = raw.find("\r\n\r\n");
+            if (headerEnd != std::string::npos) break;
+            if (raw.size() > kMaxHeaderBytes) return false;
+        }
+        if (headerEnd == std::string::npos) return false;
 
-        // 头像跳转：/avatar/user/{user_id}?s=640
-        if (request.method == "GET" && path.rfind("/avatar/user/", 0) == 0) {
-            const auto n = parseSelfId(path.substr(13));
-            int size = 640;
-            if (auto it = query.find("s"); it != query.end()) size = static_cast<int>(parseSelfId(it->second));
-            if (size != 40 && size != 100 && size != 140 && size != 640) size = 640;
-            std::string url;
-            if (n) for (const auto& r : hub_->relays()) { url = r->userAvatar(n, size); if (!url.empty()) break; }
-            if (url.empty()) return std::make_shared<ix::HttpResponse>(404, "Not Found", ix::HttpErrorCode::Ok, ix::WebSocketHttpHeaders{}, "");
-            ix::WebSocketHttpHeaders headers;
-            headers["Location"] = url;
-            return std::make_shared<ix::HttpResponse>(302, "Found", ix::HttpErrorCode::Ok, headers, "");
+        std::istringstream hs(raw.substr(0, headerEnd));
+        std::string reqLine;
+        if (!std::getline(hs, reqLine)) return false;
+        if (!reqLine.empty() && reqLine.back() == '\r') reqLine.pop_back();
+        std::istringstream rl(reqLine);
+        std::string version;
+        if (!(rl >> out.method >> out.uri >> version)) return false;
+
+        std::string line;
+        while (std::getline(hs, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            const auto colon = line.find(':');
+            if (colon == std::string::npos) continue;
+            const auto key = toLowerAscii(onebot::trimSpaces(line.substr(0, colon)));
+            const auto val = onebot::trimSpaces(line.substr(colon + 1));
+            out.headers[key] = val;
         }
 
-        if (const int code = checkToken(c.token, header("Authorization"), query))
-            return respond(code, Relay::failed(code, code == 401 ? "缺少 access_token" : "access_token 不正确"));
-        if (path.size() < 2 || path.find('/', 1) != std::string::npos) return respond(404, Relay::failed(1404, "未知的路径"));
-        const auto action = path.substr(1);
+        if (toLowerAscii(findHeaderCI(out.headers, "expect")).find("100-continue") != std::string::npos) {
+            const char* cont = "HTTP/1.1 100 Continue\r\n\r\n";
+            sendAll(sock, cont, std::strlen(cont));
+        }
 
-        json params = json::object();
-        const auto type = header("Content-Type");
-        if (request.method == "POST" && !request.body.empty()) {
-            if (type.find("application/x-www-form-urlencoded") != std::string::npos) {
-                for (const auto& [k, v] : splitUri("?" + request.body).second) params[k] = v;
-            } else {
-                params = json::parse(request.body, nullptr, false);
-                if (!params.is_object()) return respond(400, Relay::failed(1400, "请求体不是 JSON 对象"));
+        std::string body = raw.substr(headerEnd + 4);
+        const auto te = toLowerAscii(findHeaderCI(out.headers, "transfer-encoding"));
+        if (te.find("chunked") != std::string::npos) {
+            // 解析 chunked 编码
+            std::string decoded;
+            std::size_t pos = 0;
+            auto ensureMore = [&]() -> bool {
+                while (!stopping.load()) {
+                    const int ready = pollSock(sock, POLLIN, 200);
+                    if (ready < 0) return false;
+                    if (ready == 0) continue;
+                    const auto n = ::recv(sock, chunk, sizeof(chunk), 0);
+                    if (n <= 0) return false;
+                    body.append(chunk, static_cast<std::size_t>(n));
+                    return true;
+                }
+                return false;
+            };
+            for (;;) {
+                std::size_t crlf = body.find("\r\n", pos);
+                while (crlf == std::string::npos) {
+                    if (body.size() > kMaxBodyBytes || !ensureMore()) return false;
+                    crlf = body.find("\r\n", pos);
+                }
+                std::string sizeHex = body.substr(pos, crlf - pos);
+                if (const auto semi = sizeHex.find(';'); semi != std::string::npos) sizeHex.resize(semi);
+                std::size_t chunkLen = 0;
+                try { chunkLen = std::stoull(sizeHex, nullptr, 16); } catch (...) { return false; }
+                pos = crlf + 2;
+                if (chunkLen == 0) break;
+                if (decoded.size() + chunkLen > kMaxBodyBytes) return false;
+                while (body.size() - pos < chunkLen + 2) {
+                    if (!ensureMore()) return false;
+                }
+                decoded.append(body, pos, chunkLen);
+                pos += chunkLen + 2;
+            }
+            out.body = std::move(decoded);
+            return true;
+        }
+
+        const auto clStr = findHeaderCI(out.headers, "content-length");
+        if (!clStr.empty()) {
+            std::size_t contentLen = 0;
+            try { contentLen = std::stoull(clStr); } catch (...) { return false; }
+            if (contentLen > kMaxBodyBytes) return false;
+            while (body.size() < contentLen && !stopping.load()) {
+                const int ready = pollSock(sock, POLLIN, 200);
+                if (ready < 0) return false;
+                if (ready == 0) continue;
+                const auto n = ::recv(sock, chunk, sizeof(chunk), 0);
+                if (n <= 0) return false;
+                body.append(chunk, static_cast<std::size_t>(n));
+            }
+            if (body.size() < contentLen) return false;
+            body.resize(contentLen);
+        }
+        out.body = std::move(body);
+        return true;
+    }
+
+    static void writeHttpResponse(Sock sock, const HttpResponseData& res) {
+        std::ostringstream ss;
+        ss << "HTTP/1.1 " << res.status << " " << res.statusText << "\r\n";
+        for (const auto& [k, v] : res.headers) ss << k << ": " << v << "\r\n";
+        ss << "Content-Length: " << res.body.size() << "\r\n";
+        ss << "Connection: close\r\n\r\n";
+        const std::string head = ss.str();
+        sendAll(sock, head.data(), head.size());
+        if (!res.body.empty()) sendAll(sock, res.body.data(), res.body.size());
+    }
+
+    void broadcastSse(const json& ev) {
+        std::vector<std::shared_ptr<SseClient>> clients;
+        {
+            std::lock_guard lock(sseMu_);
+            clients = sseClients_;
+        }
+        for (auto& client : clients) client->sendEvent(ev);
+    }
+
+    void serveSse(Sock sock, const HttpRequestData& req) {
+        const auto c = conn();
+        const auto [path, query] = splitUri(req.uri);
+        (void)path;
+        if (const int code = checkToken(c.token, findHeaderCI(req.headers, "authorization"), query); code != 0) {
+            writeHttpResponse(sock, makeHttpJsonResponse(code, code == 401 ? "Unauthorized" : "Forbidden",
+                json{{"message", "token verify failed!"}}.dump()));
+            return;
+        }
+
+        const std::string headers =
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: text/event-stream\r\n"
+            "Cache-Control: no-cache\r\n"
+            "Connection: keep-alive\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Access-Control-Allow-Headers: *\r\n"
+            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\r\n";
+        if (!sendAll(sock, headers.data(), headers.size())) return;
+
+        auto client = std::make_shared<SseClient>();
+        client->sock = sock;
+        {
+            std::lock_guard lock(sseMu_);
+            sseClients_.push_back(client);
+        }
+        ConnectionStats::get().clientDelta(c.id, 1);
+        const int sinkId = hub_->addSink(c, c.bots, [client](const json& event) {
+            client->sendEvent(event);
+        });
+
+        char probe[16];
+        while (!stopping_.load() && client->alive.load()) {
+            const int ready = pollSock(sock, POLLIN, 100);
+            if (ready < 0) break;
+            if (ready > 0) {
+                const auto n = ::recv(sock, probe, sizeof(probe), 0);
+                if (n <= 0) break;
             }
         }
-        for (const auto& [key, value] : query) {
-            if (key == "access_token" || params.contains(key)) continue;
-            // 查询串与表单里只有字符串；布尔参数按 OneBot 惯例转换。
-            if (value == "true" || value == "false") params[key] = value == "true";
-            else params[key] = value;
+
+        client->alive = false;
+        hub_->removeSink(sinkId);
+        {
+            std::lock_guard lock(sseMu_);
+            sseClients_.erase(std::remove(sseClients_.begin(), sseClients_.end(), client), sseClients_.end());
         }
-        // IXWebSocket 的 HTTP 回调是同步的：每个连接有自己的线程，这里等动作完成再返回。
-        auto promise = std::make_shared<std::promise<json>>();
-        auto future = promise->get_future();
-        hub_->handle(c, parseSelfId(header("X-Self-ID")), action, params, [promise](json response) {
-            try { promise->set_value(std::move(response)); } catch (...) {}
-        });
-        if (future.wait_for(std::chrono::seconds(90)) != std::future_status::ready) return respond(504, Relay::failed(100, "动作超时"));
-        const auto response = future.get();
-        return respond(response.value("retcode", 0) == 1404 ? 404 : 200, response);
+        ConnectionStats::get().clientDelta(c.id, -1);
     }
 
-    std::unique_ptr<ix::HttpServer> server_;
+    void serveClient(Sock sock) {
+        HttpRequestData req;
+        if (readHttpRequest(sock, req, stopping_)) {
+            const auto [path, query] = splitUri(req.uri);
+            (void)query;
+            if (req.method == "GET" && path == "/_events") {
+                serveSse(sock, req);
+            } else {
+                const auto c = conn();
+                bool streamHeadersSent = false;
+                auto streamWriter = [&](const std::string& frame) {
+                    if (!streamHeadersSent) {
+                        const std::string head =
+                            "HTTP/1.1 200 OK\r\n"
+                            "Content-Type: application/json; charset=utf-8\r\n"
+                            "Cache-Control: no-cache\r\n"
+                            "Access-Control-Allow-Origin: *\r\n"
+                            "Access-Control-Allow-Headers: *\r\n"
+                            "Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+                            "Connection: close\r\n\r\n";
+                        sendAll(sock, head.data(), head.size());
+                        streamHeadersSent = true;
+                    }
+                    sendAll(sock, frame.data(), frame.size());
+                };
+                const bool isSseMode = (c.type == "http_sse");
+                const auto res = handleHttpAction(hub_, c, req, streamWriter, isSseMode,
+                    [this](const json& ev) { broadcastSse(ev); });
+                if (!res.alreadyStreamed && !streamHeadersSent) writeHttpResponse(sock, res);
+            }
+        }
+        {
+            std::lock_guard lock(sockMu_);
+            activeSocks_.erase(sock);
+        }
+        closeSock(sock);
+    }
+
+    std::atomic<bool> stopping_{false};
+    std::atomic<uint16_t> boundPort_{0};
+    Sock listenSock_ = kInvalidSock;
+    std::mutex sockMu_;
+    std::set<Sock> activeSocks_;
+    std::mutex sseMu_;
+    std::vector<std::shared_ptr<SseClient>> sseClients_;
+    struct Worker {
+        std::shared_ptr<std::atomic<bool>> done;
+        std::thread thread;
+    };
+    std::thread acceptThread_;
+    std::mutex workerMu_;
+    std::vector<Worker> workers_;
 };
 
 // ── 反向 WebSocket ──────────────────────────────────────────
@@ -546,7 +1126,7 @@ private:
     static void restartHeartbeat(Runtime& rt) {
         if (rt.heartbeat) { drogon::app().getLoop()->invalidateTimer(*rt.heartbeat); rt.heartbeat.reset(); }
         const auto conn = rt.conn;
-        if (conn.heartbeatInterval <= 0 || (conn.type != "ws_server" && conn.type != "ws_client")) return;
+        if (conn.heartbeatInterval <= 0 || (conn.type != "ws_server" && conn.type != "ws_client" && conn.type != "http_sse")) return;
         std::weak_ptr<Hub> weak = hub();
         rt.heartbeat = drogon::app().getLoop()->runEvery(conn.heartbeatInterval / 1000.0, [weak, conn] {
             auto h = weak.lock(); if (!h) return;
@@ -575,10 +1155,11 @@ private:
                     {"error", result == drogon::ReqResult::Ok ? std::string() : drogon::to_string(result)}});
                 auto hub = weak.lock();
                 if (!hub || !ok || resp->statusCode() != drogon::k200OK) return;
-                const auto op = json::parse(resp->body(), nullptr, false);
-                if (!op.is_object() || op.empty()) return;
+                // 对齐 NapCat：HTTP POST 快速操作响应体使用 JSON5 解析
+                const auto parsed = json5::parse(resp->body());
+                if (!parsed || !parsed->is_object() || parsed->empty()) return;
                 const auto selfId = event.value("self_id", int64_t(0));
-                for (const auto& r : hub->relays()) if (r->selfId() == selfId) { r->quickOperation(event, op); break; }
+                for (const auto& r : hub->relays()) if (r->selfId() == selfId) { r->quickOperation(event, *parsed); break; }
             }, conn.timeout);
         });
     }

@@ -166,6 +166,12 @@ public:
         Statement s(db_, "UPDATE identities SET direct=1 WHERE kind='user' AND open_id=?");
         s.bind(1, userOpenId); s.run();
     }
+    void unmarkDirect(const std::string& userOpenId) {
+        if (userOpenId.empty()) return;
+        std::lock_guard lock(mu_);
+        Statement s(db_, "UPDATE identities SET direct=0 WHERE kind='user' AND open_id=?");
+        s.bind(1, userOpenId); s.run();
+    }
     /// 私聊过的用户（OneBot 的好友列表）。
     std::vector<std::string> directUsers() {
         std::lock_guard lock(mu_);
@@ -267,6 +273,12 @@ public:
         s.bind(1, id);
         return s.step() ? std::optional<Message>(row(s)) : std::nullopt;
     }
+    std::optional<Message> messageByIdForBot(const std::string& bot, int64_t id) {
+        std::lock_guard lock(mu_);
+        Statement s(db_, "SELECT " MESSAGE_COLUMNS " FROM messages WHERE id=? AND (?='' OR bot=? OR bot='')");
+        s.bind(1, id); s.bind(2, bot); s.bind(3, bot);
+        return s.step() ? std::optional<Message>(row(s)) : std::nullopt;
+    }
     std::optional<Message> messageByOfficialId(const std::string& officialId) {
         if (officialId.empty()) return std::nullopt;
         std::lock_guard lock(mu_);
@@ -274,11 +286,30 @@ public:
         s.bind(1, officialId);
         return s.step() ? std::optional<Message>(row(s)) : std::nullopt;
     }
+    std::optional<Message> messageByOfficialIdForBot(const std::string& bot, const std::string& officialId, const std::string& peer = {}) {
+        if (officialId.empty()) return std::nullopt;
+        std::lock_guard lock(mu_);
+        if (peer.empty()) {
+            Statement s(db_, "SELECT " MESSAGE_COLUMNS " FROM messages WHERE official_id=? AND (?='' OR bot=? OR bot='') ORDER BY id DESC LIMIT 1");
+            s.bind(1, officialId); s.bind(2, bot); s.bind(3, bot);
+            return s.step() ? std::optional<Message>(row(s)) : std::nullopt;
+        }
+        Statement s(db_, "SELECT " MESSAGE_COLUMNS " FROM messages WHERE official_id=? AND peer=? AND (?='' OR bot=? OR bot='') ORDER BY id DESC LIMIT 1");
+        s.bind(1, officialId); s.bind(2, peer); s.bind(3, bot); s.bind(4, bot);
+        return s.step() ? std::optional<Message>(row(s)) : std::nullopt;
+    }
     std::optional<Message> messageByRefIdx(const std::string& refIdx) {
         if (refIdx.empty()) return std::nullopt;
         std::lock_guard lock(mu_);
         Statement s(db_, "SELECT " MESSAGE_COLUMNS " FROM messages WHERE ref_idx=? ORDER BY id DESC LIMIT 1");
         s.bind(1, refIdx);
+        return s.step() ? std::optional<Message>(row(s)) : std::nullopt;
+    }
+    std::optional<Message> messageByRefIdxForBot(const std::string& bot, const std::string& refIdx) {
+        if (refIdx.empty()) return std::nullopt;
+        std::lock_guard lock(mu_);
+        Statement s(db_, "SELECT " MESSAGE_COLUMNS " FROM messages WHERE ref_idx=? AND (?='' OR bot=? OR bot='') ORDER BY id DESC LIMIT 1");
+        s.bind(1, refIdx); s.bind(2, bot); s.bind(3, bot);
         return s.step() ? std::optional<Message>(row(s)) : std::nullopt;
     }
     /// 某个会话里最近的消息，新的在前。
@@ -289,6 +320,60 @@ public:
         std::vector<Message> out;
         while (s.step()) out.push_back(row(s));
         return out;
+    }
+    std::vector<Message> recentMessagesForBot(const std::string& bot, const std::string& peer, int limit) {
+        std::lock_guard lock(mu_);
+        Statement s(db_, "SELECT " MESSAGE_COLUMNS " FROM messages WHERE peer=? AND (?='' OR bot=? OR bot='') ORDER BY id DESC LIMIT ?");
+        s.bind(1, peer); s.bind(2, bot); s.bind(3, bot); s.bind(4, static_cast<int64_t>(limit));
+        std::vector<Message> out;
+        while (s.step()) out.push_back(row(s));
+        return out;
+    }
+    /// OneBot 历史消息查询（按机器人、会话与场景过滤），按时间从旧到新返回。
+    /// anchorId == 0 时取最新 limit 条；anchorId > 0 且 forward == false 取 id <= anchorId 的最近 limit 条；
+    /// anchorId > 0 且 forward == true 取 id >= anchorId 的前 limit 条。
+    std::vector<Message> conversationHistory(const std::string& bot, const std::string& peer, int sceneFilter,
+                                             int64_t anchorId, int limit, bool forward) {
+        std::lock_guard lock(mu_);
+        std::vector<Message> out;
+        const std::string sceneCond = sceneFilter == 1 ? " AND scene=1" : (sceneFilter > 1 ? " AND scene<>1" : "");
+        if (anchorId > 0 && forward) {
+            const std::string sql = "SELECT " MESSAGE_COLUMNS " FROM messages WHERE peer=? AND (?='' OR bot=? OR bot='')"
+                + sceneCond + " AND id>=? ORDER BY id ASC LIMIT ?";
+            Statement st(db_, sql.c_str());
+            st.bind(1, peer); st.bind(2, bot); st.bind(3, bot); st.bind(4, anchorId); st.bind(5, static_cast<int64_t>(limit));
+            while (st.step()) out.push_back(row(st));
+            return out;
+        }
+        const std::string sql = "SELECT " MESSAGE_COLUMNS " FROM messages WHERE peer=? AND (?='' OR bot=? OR bot='')"
+            + sceneCond + " AND (?=0 OR id<=?) ORDER BY id DESC LIMIT ?";
+        Statement st(db_, sql.c_str());
+        st.bind(1, peer); st.bind(2, bot); st.bind(3, bot); st.bind(4, anchorId); st.bind(5, anchorId); st.bind(6, static_cast<int64_t>(limit));
+        while (st.step()) out.push_back(row(st));
+        std::reverse(out.begin(), out.end());
+        return out;
+    }
+    /// 在当前机器人的最近消息中查找匹配文件名、file_id 或 URL 的媒体段。
+    std::optional<nlohmann::json> findAttachmentByFile(const std::string& bot, const std::string& target, int limit = 500) {
+        if (target.empty()) return std::nullopt;
+        std::lock_guard lock(mu_);
+        Statement st(db_, "SELECT " MESSAGE_COLUMNS " FROM messages WHERE (?='' OR bot=? OR bot='') ORDER BY id DESC LIMIT ?");
+        st.bind(1, bot); st.bind(2, bot); st.bind(3, static_cast<int64_t>(limit));
+        while (st.step()) {
+            const auto m = row(st);
+            if (!m.message.is_array()) continue;
+            for (const auto& seg : m.message) {
+                if (!seg.is_object() || !seg.contains("data") || !seg["data"].is_object()) continue;
+                const auto type = seg.value("type", std::string());
+                if (type != "image" && type != "record" && type != "video" && type != "file") continue;
+                const auto& d = seg["data"];
+                for (const char* k : {"file", "file_id", "url", "name"}) {
+                    if (d.contains(k) && d[k].is_string() && d[k].get_ref<const std::string&>() == target)
+                        return std::optional<nlohmann::json>(d);
+                }
+            }
+        }
+        return std::nullopt;
     }
     void setRefIdx(int64_t id, const std::string& refIdx) {
         std::lock_guard lock(mu_);
