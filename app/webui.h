@@ -898,7 +898,7 @@ private:
         const auto& hub = s.hub;
         json bots = json::array();
         for (const auto& b : hub->config().bots) {
-            json item{{"id", b.id}, {"name", b.name}, {"type", b.type}, {"enabled", b.enabled}};
+            json item{{"id", b.id}, {"name", b.name}, {"type", b.type}, {"enabled", b.enabled}, {"relay", b.relay}};
             if (auto r = hub->relay(b.id)) item["runtime"] = r->overview();
             else if (auto l = hub->legacy(b.id)) item["runtime"] = l->status();
             bots.push_back(item);

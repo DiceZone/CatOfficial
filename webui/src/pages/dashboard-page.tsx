@@ -69,14 +69,14 @@ export function DashboardPage() {
     select: ({ programs }) => `${programs.filter((p) => p.state === 'running').length}/${programs.length}`,
   });
   if (!status) return <PageHeader title={t('dashboard.title')} description={t('common.loading')} />;
-  const officials = status.bots.filter((b) => b.type === 'official' && b.enabled);
-  const online = officials.filter((b) => b.runtime?.online).length;
+  const activeBots = status.bots.filter((b) => (b.type === 'official' || (b.type === 'onebot' && b.relay)) && b.enabled);
+  const online = activeBots.filter((b) => b.runtime?.online).length;
 
   return (
     <>
       <PageHeader title={t('dashboard.title')} description={t('dashboard.description')} />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
-        <Metric icon={Radio} label={t('dashboard.online_bots')} value={`${online}/${officials.length}`} />
+        <Metric icon={Radio} label={t('dashboard.online_bots')} value={`${online}/${activeBots.length}`} />
         <Metric icon={ArrowLeftRight} label={t('dashboard.messages')} value={`${formatNumber(status.received, locale)}/${formatNumber(status.sent, locale)}`} />
         <Metric icon={User} label={t('dashboard.users')} value={formatNumber(status.counts.users, locale)} />
         <Metric icon={Users} label={t('dashboard.groups')} value={formatNumber(status.counts.groups, locale)} />

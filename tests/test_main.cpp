@@ -1873,6 +1873,427 @@ TEST(FileActionsOnlyReadTheirOwnFiles) {
     manager.cleanTemp();
 }
 
+TEST(OneBotRelayConfigAndSelfLoopGuard) {
+    // 默认 relay=false，开启后为 true。
+    const auto cfg = parseConfig(json{
+        {"bots", {
+            {{"id", "ob1"}, {"type", "onebot"}, {"connection", "reverse"}, {"port", 6801}},
+            {{"id", "ob2"}, {"type", "onebot"}, {"connection", "forward"}, {"url", "ws://192.168.1.99:6700"}, {"relay", true}},
+        }},
+        {"connections", {
+            {{"id", "ws"}, {"type", "ws_server"}, {"host", "0.0.0.0"}, {"port", 6700}},
+        }},
+    });
+    CHECK(!cfg.bot("ob1")->relay);
+    CHECK(!cfg.bot("ob1")->servable());
+    CHECK(cfg.bot("ob2")->relay);
+    CHECK(cfg.bot("ob2")->servable());
+
+    // 防自环：开启透传的正向 OneBot 上游指向本机已启用 ws_server 同端口时拒绝。
+    bool threw = false;
+    try {
+        parseConfig(json{
+            {"bots", {{{"id", "loop"}, {"type", "onebot"}, {"connection", "forward"}, {"url", "ws://127.0.0.1:6700/"}, {"relay", true}}}},
+            {"connections", {{{"id", "ws"}, {"type", "ws_server"}, {"host", "127.0.0.1"}, {"port", 6700}}}},
+        });
+    } catch (const std::exception&) {
+        threw = true;
+    }
+    CHECK(threw);
+
+    // 未开启透传或连接停用时不误报自环。
+    const auto okDisabled = parseConfig(json{
+        {"bots", {{{"id", "ob"}, {"type", "onebot"}, {"connection", "forward"}, {"url", "ws://localhost:6700/"}, {"relay", false}}}},
+        {"connections", {{{"id", "ws"}, {"type", "ws_server"}, {"host", "127.0.0.1"}, {"port", 6700}}}},
+    });
+    CHECK_EQ(okDisabled.bots.size(), std::size_t(1));
+}
+
+TEST(OneBotRelayIsolationAndHotToggle) {
+    auto store = std::make_shared<Store>(":memory:");
+    Config cfg;
+    BotConfig b;
+    b.id = "ob1"; b.name = "NapCat上游"; b.type = "onebot"; b.connection = "reverse"; b.host = "127.0.0.1"; b.port = 0; b.relay = false;
+    cfg.bots.push_back(b);
+    auto hub = std::make_shared<Hub>(cfg, store, nullptr);
+    hub->init();
+
+    // 直接创建非透传 LegacyClient 挂载进 Hub（不绑端口）。
+    std::vector<LegacyMessage> boundMsgs;
+    cfg.bots[0].enabled = false;
+    hub->apply(cfg);
+    // 用 start() 路径测试热更新：改用 port=0 不会实际 listen，改测试 direct apply 逻辑：
+    // 直接测 LegacyClient 独立隔离与 Hub::apply 热更新开关。
+    std::vector<json> relayed;
+    auto client = std::make_shared<LegacyClient>(b, LegacyClient::Hooks{
+        [&](const LegacyMessage& m) { boundMsgs.push_back(m); },
+        [&](const json& ev) { relayed.push_back(ev); },
+        {}
+    }, nullptr);
+    std::vector<std::string> sentUpstream;
+    const auto sid = client->attachSession([&](const std::string& raw) { sentUpstream.push_back(raw); return true; }, 20001);
+    CHECK(sid > 0);
+
+    // relay=false 时：群消息照常触发官民绑定，但绝不透传事件、也拒绝动作。
+    client->receiveRaw(json{
+        {"post_type", "message"}, {"message_type", "group"}, {"self_id", 20001},
+        {"group_id", 8888}, {"user_id", 7777}, {"message", ".bind 暗号"}, {"sender", {{"role", "member"}}}
+    }.dump());
+    CHECK_EQ(boundMsgs.size(), std::size_t(1));
+    CHECK_EQ(boundMsgs[0].text, std::string(".bind 暗号"));
+    CHECK(relayed.empty());
+
+    json blockedResp;
+    client->handle("get_login_info", json::object(), [&](json r) { blockedResp = std::move(r); });
+    CHECK_EQ(blockedResp.value("retcode", 0), 1400);
+    CHECK(sentUpstream.empty());
+
+    // 就地热开启 relay=true：不重连，立即开始透传事件与动作。
+    b.relay = true;
+    client->update(b);
+    CHECK(client->relayEnabled());
+    CHECK(client->online());
+
+    client->receiveRaw(json{
+        {"post_type", "message"}, {"message_type", "group"}, {"self_id", 20001},
+        {"group_id", 8888}, {"user_id", 7777}, {"message", "hello"}, {"sender", {{"role", "member"}}}
+    }.dump());
+    CHECK_EQ(boundMsgs.size(), std::size_t(2));
+    CHECK_EQ(relayed.size(), std::size_t(1));
+    CHECK_EQ(client->received(), uint64_t(1));
+
+    // 就地热关闭 relay=false：挂起动作立即失败清理。
+    json pendingErr;
+    client->handle("get_login_info", json::object(), [&](json r) { pendingErr = std::move(r); });
+    CHECK_EQ(sentUpstream.size(), std::size_t(1));
+    b.relay = false;
+    client->update(b);
+    CHECK_EQ(pendingErr.value("retcode", 0), 1200);
+}
+
+TEST(OneBotRelayEventsBidirectionalFormatAndMetaSuppression) {
+    auto store = std::make_shared<Store>(":memory:");
+    Config cfg;
+    auto hub = std::make_shared<Hub>(cfg, store, nullptr);
+    hub->init();
+
+    BotConfig b;
+    b.id = "ob_relay"; b.name = "上游"; b.type = "onebot"; b.relay = true;
+    auto client = std::make_shared<LegacyClient>(b, LegacyClient::Hooks{
+        {},
+        [&](const json& ev) { hub->emit(b.id, ev); },
+        {}
+    }, nullptr);
+    client->attachSession([](const std::string&) { return true; }, 30001);
+
+    ConnectionConfig cArr; cArr.id = "arr"; cArr.messageFormat = "array"; cArr.reportSelf = false;
+    ConnectionConfig cStr; cStr.id = "str"; cStr.messageFormat = "string"; cStr.reportSelf = true;
+    std::vector<json> arrEvents, strEvents;
+    hub->addSink(cArr, {}, [&](const json& e) { arrEvents.push_back(e); });
+    hub->addSink(cStr, {}, [&](const json& e) { strEvents.push_back(e); });
+
+    // 1. 上游 meta_event（heartbeat / lifecycle）不直接透传，避免双份心跳。
+    client->receiveRaw(json{{"post_type", "meta_event"}, {"meta_event_type", "heartbeat"}, {"self_id", 30001}, {"interval", 5000}}.dump());
+    client->receiveRaw(json{{"post_type", "meta_event"}, {"meta_event_type", "lifecycle"}, {"sub_type", "connect"}, {"self_id", 30001}}.dump());
+    CHECK(arrEvents.empty());
+    CHECK(strEvents.empty());
+
+    // 2. 上游发来 string（CQ 码）消息 → array 下游自动解析成消息段数组，string 下游原样透传。
+    client->receiveRaw(json{
+        {"post_type", "message"}, {"message_type", "group"}, {"sub_type", "normal"},
+        {"self_id", 30001}, {"group_id", 9001}, {"user_id", 42}, {"message_id", 101},
+        {"message", "[CQ:at,qq=30001] hi &amp; ok"}, {"message_format", "string"}, {"napcat_ext", "kept"}
+    }.dump());
+    CHECK_EQ(arrEvents.size(), std::size_t(1));
+    CHECK_EQ(strEvents.size(), std::size_t(1));
+    CHECK(arrEvents[0]["message"].is_array());
+    CHECK_EQ(arrEvents[0]["message"].size(), std::size_t(2));
+    CHECK_EQ(arrEvents[0]["message"][0]["type"].get<std::string>(), std::string("at"));
+    CHECK_EQ(arrEvents[0]["message"][1]["data"]["text"].get<std::string>(), std::string(" hi & ok"));
+    CHECK_EQ(arrEvents[0]["message_format"].get<std::string>(), std::string("array"));
+    CHECK_EQ(arrEvents[0]["napcat_ext"].get<std::string>(), std::string("kept"));
+    CHECK(strEvents[0]["message"].is_string());
+    CHECK_EQ(strEvents[0]["message"].get<std::string>(), std::string("[CQ:at,qq=30001] hi &amp; ok"));
+    CHECK_EQ(strEvents[0]["message_format"].get<std::string>(), std::string("string"));
+
+    // 3. 上游发来 array 消息 → string 下游自动转成 CQ 码。
+    client->receiveRaw(json{
+        {"post_type", "message"}, {"message_type", "private"}, {"sub_type", "friend"},
+        {"self_id", 30001}, {"user_id", 42}, {"message_id", 102},
+        {"message", json::array({json{{"type", "text"}, {"data", {{"text", "a[b]"}}}}})}
+    }.dump());
+    CHECK_EQ(strEvents.size(), std::size_t(2));
+    CHECK_EQ(strEvents[1]["message"].get<std::string>(), std::string("a&#91;b&#93;"));
+    CHECK_EQ(strEvents[1]["message_format"].get<std::string>(), std::string("string"));
+
+    // 4. message_sent 仅送给 report_self=true 的连接。
+    client->receiveRaw(json{
+        {"post_type", "message_sent"}, {"message_type", "group"}, {"self_id", 30001},
+        {"group_id", 9001}, {"user_id", 30001}, {"message", "self msg"}
+    }.dump());
+    CHECK_EQ(arrEvents.size(), std::size_t(2));
+    CHECK_EQ(strEvents.size(), std::size_t(3));
+
+    // 5. notice / request 完整保留扩展字段。
+    client->receiveRaw(json{
+        {"post_type", "notice"}, {"notice_type", "notify"}, {"sub_type", "poke"},
+        {"group_id", 9001}, {"user_id", 42}, {"target_id", 30001}, {"raw_info", json::array({json{{"txt", "戳了戳"}}})}
+    }.dump());
+    CHECK_EQ(arrEvents.size(), std::size_t(3));
+    CHECK_EQ(arrEvents[2]["self_id"].get<int64_t>(), int64_t(30001));
+    CHECK_EQ(arrEvents[2]["raw_info"][0]["txt"].get<std::string>(), std::string("戳了戳"));
+
+    // 6. Hub::formatted 不会误改失败响应里的 error message 字符串。
+    const auto errFormatted = Hub::formatted(Relay::failed(1400, "invalid param"), false);
+    CHECK(errFormatted["message"].is_string());
+    CHECK_EQ(errFormatted["message"].get<std::string>(), std::string("invalid param"));
+}
+
+TEST(OneBotRelayActionEchoIsolationStreamTimeoutAndDisconnect) {
+    BotConfig b;
+    b.id = "ob_act"; b.name = "NapCat"; b.type = "onebot"; b.relay = true;
+    auto client = std::make_shared<LegacyClient>(b, LegacyClient::Hooks{}, nullptr);
+    std::vector<json> upstreamSent;
+    const auto s1 = client->attachSession([&](const std::string& raw) {
+        upstreamSent.push_back(json::parse(raw));
+        return true;
+    }, 40001);
+
+    // 1. 两个并发动作在下游即便有相同语义，上游获得互不冲突的内部 echo，乱序回包也能精确匹配。
+    json r1, r2;
+    client->handle("send_like", {{"user_id", 111}, {"times", 5}}, [&](json r) { r1 = std::move(r); });
+    client->handle("send_group_msg_async", {{"group_id", 222}, {"message", "yo"}}, [&](json r) { r2 = std::move(r); });
+    CHECK_EQ(upstreamSent.size(), std::size_t(2));
+    CHECK_EQ(upstreamSent[0]["action"].get<std::string>(), std::string("send_like"));
+    CHECK_EQ(upstreamSent[1]["action"].get<std::string>(), std::string("send_group_msg_async"));
+    const std::string echo1 = upstreamSent[0]["echo"].get<std::string>();
+    const std::string echo2 = upstreamSent[1]["echo"].get<std::string>();
+    CHECK(echo1 != echo2);
+
+    // 乱序先回第 2 个，再回第 1 个。
+    client->receiveRaw(json{{"status", "ok"}, {"retcode", 0}, {"data", {{"message_id", 999}}}, {"echo", echo2}}.dump());
+    CHECK_EQ(r2["data"]["message_id"].get<int>(), 999);
+    CHECK_EQ(client->sent(), uint64_t(1));
+    CHECK(r1.is_null());
+    client->receiveRaw(json{{"status", "ok"}, {"retcode", 0}, {"data", nullptr}, {"echo", echo1}}.dump());
+    CHECK_EQ(r1["status"].get<std::string>(), std::string("ok"));
+
+    // 2. 多帧流式动作（download_file_stream）：中间帧走 streamSink 且续期，最终帧完成 done。
+    std::vector<json> chunks;
+    json streamDone;
+    client->handle("download_file_stream", {{"file", "a.bin"}}, [&](json r) { streamDone = std::move(r); },
+        [&](const json& pkt) { chunks.push_back(pkt); }, 5);
+    const std::string echoStream = upstreamSent.back()["echo"].get<std::string>();
+    client->receiveRaw(json{{"status", "ok"}, {"retcode", 0}, {"stream", "stream-action"}, {"echo", echoStream},
+        {"data", {{"type", "stream"}, {"data_type", "file_info"}, {"file_name", "a.bin"}, {"file_size", 4}}}}.dump());
+    client->receiveRaw(json{{"status", "ok"}, {"retcode", 0}, {"stream", "stream-action"}, {"echo", echoStream},
+        {"data", {{"type", "stream"}, {"data_type", "file_chunk"}, {"index", 0}, {"data", "YWJjZA=="}}}}.dump());
+    CHECK_EQ(chunks.size(), std::size_t(2));
+    CHECK_EQ(chunks[0]["data_type"].get<std::string>(), std::string("file_info"));
+    CHECK_EQ(chunks[1]["data_type"].get<std::string>(), std::string("file_chunk"));
+    CHECK(streamDone.is_null());
+    client->receiveRaw(json{{"status", "ok"}, {"retcode", 0}, {"stream", "stream-action"}, {"echo", echoStream},
+        {"data", {{"type", "response"}, {"data_type", "file_complete"}, {"total_chunks", 1}, {"total_bytes", 4}}}}.dump());
+    CHECK_EQ(streamDone["data"]["data_type"].get<std::string>(), std::string("file_complete"));
+
+    // 3. 单帧流式动作（upload_file_stream 返回 type="stream", status="chunk_received"）不能挂死。
+    json upDone;
+    client->handle("upload_file_stream", {{"stream_id", "u1"}, {"chunk_index", 0}, {"total_chunks", 2}, {"chunk_data", "YQ=="}},
+        [&](json r) { upDone = std::move(r); });
+    const std::string echoUp = upstreamSent.back()["echo"].get<std::string>();
+    client->receiveRaw(json{{"status", "ok"}, {"retcode", 0}, {"stream", "stream-action"}, {"echo", echoUp},
+        {"data", {{"type", "stream"}, {"stream_id", "u1"}, {"status", "chunk_received"}, {"received_chunks", 1}, {"total_chunks", 2}}}}.dump());
+    CHECK_EQ(upDone["data"]["status"].get<std::string>(), std::string("chunk_received"));
+
+    // 4. 快速操作透传为 .handle_quick_operation。
+    const auto beforeQuick = upstreamSent.size();
+    client->quickOperation(json{{"post_type", "message"}, {"message_id", 7}}, json{{"reply", "pong"}});
+    CHECK_EQ(upstreamSent.size(), beforeQuick + 1);
+    CHECK_EQ(upstreamSent.back()["action"].get<std::string>(), std::string(".handle_quick_operation"));
+    CHECK_EQ(upstreamSent.back()["params"]["operation"]["reply"].get<std::string>(), std::string("pong"));
+
+    // 5. 超时自动回收。
+    json timedOut;
+    client->handle("slow_action", json::object(), [&](json r) { timedOut = std::move(r); }, {}, 2);
+    client->sweepTimeouts(std::chrono::steady_clock::now() + std::chrono::seconds(3));
+    CHECK_EQ(timedOut.value("retcode", 0), 1200);
+
+    // 6. 上游重连切换会话或断开连接时，旧会话挂起动作立即返回 1200。
+    json switched;
+    client->handle("pending_on_s1", json::object(), [&](json r) { switched = std::move(r); });
+    const auto s2 = client->attachSession([](const std::string&) { return true; }, 40001);
+    CHECK(s2 != s1);
+    CHECK_EQ(switched.value("retcode", 0), 1200);
+    // 旧会话迟到的 Close 不会把新会话 s2 标离线。
+    client->detachSession(s1);
+    CHECK(client->online());
+
+    json disconnected;
+    client->handle("pending_on_s2", json::object(), [&](json r) { disconnected = std::move(r); });
+    client->detachSession(s2);
+    CHECK(!client->online());
+    CHECK_EQ(disconnected.value("retcode", 0), 1200);
+}
+
+TEST(OneBotRelayCustomRepliesAndPassThrough) {
+    const auto tmpDir = std::filesystem::temp_directory_path() / ("catofficial-ob-reply-" + std::to_string(std::time(nullptr)));
+    std::filesystem::remove_all(tmpDir);
+    auto replies = std::make_shared<ReplyService>(tmpDir / "replies.json");
+
+    ReplyRule rStop;
+    rStop.name = "拦截回复"; rStop.conditions = {{"keyword", "ping"}}; rStop.results = {"pong {sender} from {bot_name}"};
+    rStop.weights = {1}; rStop.passThrough = false;
+    replies->save(rStop);
+
+    ReplyRule rPass;
+    rPass.name = "透传回复"; rPass.conditions = {{"keyword", "hello"}}; rPass.results = {"hi {sender_id}"};
+    rPass.weights = {1}; rPass.passThrough = true;
+    replies->save(rPass);
+
+    ReplyRule rOther;
+    rOther.name = "仅他号"; rOther.conditions = {{"keyword", "only_other"}}; rOther.results = {"no"};
+    rOther.weights = {1}; rOther.bots = {"other_bot"}; rOther.passThrough = false;
+    replies->save(rOther);
+
+    auto store = std::make_shared<Store>(":memory:");
+    Config cfg;
+    BotConfig b;
+    b.id = "ob_cr"; b.name = "中继号"; b.type = "onebot"; b.connection = "forward"; b.url = "ws://127.0.0.1:1"; b.relay = true; b.enabled = true;
+    cfg.bots.push_back(b);
+    auto hub = std::make_shared<Hub>(cfg, store, nullptr);
+    hub->init();
+    hub->setReplies(replies);
+    hub->start();
+
+    auto client = hub->legacy("ob_cr");
+    CHECK(client != nullptr);
+    std::vector<json> upstreamSent;
+    client->attachSession([&](const std::string& raw) { upstreamSent.push_back(json::parse(raw)); return true; }, 50001);
+
+    ConnectionConfig c; c.id = "down"; c.messageFormat = "array";
+    std::vector<json> downstream;
+    hub->addSink(c, {}, [&](const json& e) { downstream.push_back(e); });
+
+    // 1. 命中 pass_through=false：回复上游，不再推下游。
+    client->receiveRaw(json{
+        {"post_type", "message"}, {"message_type", "group"}, {"self_id", 50001},
+        {"group_id", 7001}, {"user_id", 9001}, {"message", "ping"},
+        {"sender", {{"nickname", "小猫"}, {"card", "群猫"}}}
+    }.dump());
+    CHECK_EQ(upstreamSent.size(), std::size_t(1));
+    CHECK_EQ(upstreamSent[0]["action"].get<std::string>(), std::string("send_group_msg"));
+    CHECK_EQ(upstreamSent[0]["params"]["group_id"].get<int64_t>(), int64_t(7001));
+    CHECK_EQ(upstreamSent[0]["params"]["message"][0]["data"]["text"].get<std::string>(), std::string("pong 小猫 from 中继号"));
+    CHECK(downstream.empty());
+
+    // 2. 命中 pass_through=true：回复上游，同时原样推下游。
+    client->receiveRaw(json{
+        {"post_type", "message"}, {"message_type", "private"}, {"self_id", 50001},
+        {"user_id", 9002}, {"message", "hello"},
+        {"sender", {{"nickname", "希亚"}}}
+    }.dump());
+    CHECK_EQ(upstreamSent.size(), std::size_t(2));
+    CHECK_EQ(upstreamSent[1]["action"].get<std::string>(), std::string("send_private_msg"));
+    CHECK_EQ(upstreamSent[1]["params"]["user_id"].get<int64_t>(), int64_t(9002));
+    CHECK_EQ(upstreamSent[1]["params"]["message"][0]["data"]["text"].get<std::string>(), std::string("hi 9002"));
+    CHECK_EQ(downstream.size(), std::size_t(1));
+
+    // 3. 规则限定了其他机器人：不拦截，直接透传下游。
+    client->receiveRaw(json{
+        {"post_type", "message"}, {"message_type", "group"}, {"self_id", 50001},
+        {"group_id", 7001}, {"user_id", 9001}, {"message", "only_other"}
+    }.dump());
+    CHECK_EQ(upstreamSent.size(), std::size_t(2));
+    CHECK_EQ(downstream.size(), std::size_t(2));
+
+    hub->stop();
+    std::filesystem::remove_all(tmpDir);
+}
+
+TEST(OneBotRelayHubRoutingAndHttpWsEndToEnd) {
+    auto store = std::make_shared<Store>(":memory:");
+    Config cfg;
+    BotConfig b;
+    b.id = "ob_e2e"; b.name = "透传上游"; b.type = "onebot"; b.connection = "forward"; b.url = "ws://127.0.0.1:1"; b.relay = true; b.enabled = true;
+    cfg.bots.push_back(b);
+    auto hub = std::make_shared<Hub>(cfg, store, nullptr);
+    hub->init();
+    hub->start();
+
+    auto client = hub->legacy("ob_e2e");
+    CHECK(client != nullptr);
+    // 模拟上游即时响应动作（含普通动作、流式动作与 string 格式返回）。
+    client->attachSession([weak = std::weak_ptr<LegacyClient>(client)](const std::string& raw) {
+        const auto req = json::parse(raw);
+        const auto action = req.value("action", std::string());
+        const auto echo = req.value("echo", std::string());
+        std::thread([weak, action, echo]() {
+            auto self = weak.lock();
+            if (!self) return;
+            if (action == "get_msg") {
+                self->receiveRaw(json{
+                    {"status", "ok"}, {"retcode", 0}, {"echo", echo},
+                    {"data", {{"message_type", "group"}, {"message_id", 55}, {"message", "[CQ:face,id=1]hi"}, {"message_format", "string"}}}
+                }.dump());
+            } else if (action == "test_download_stream") {
+                self->receiveRaw(json{
+                    {"status", "ok"}, {"retcode", 0}, {"stream", "stream-action"}, {"echo", echo},
+                    {"data", {{"type", "stream"}, {"data_type", "data_chunk"}, {"data", "chunk-1"}}}
+                }.dump());
+                self->receiveRaw(json{
+                    {"status", "ok"}, {"retcode", 0}, {"stream", "stream-action"}, {"echo", echo},
+                    {"data", {{"type", "response"}, {"data_type", "data_complete"}, {"data", "done"}}}
+                }.dump());
+            } else {
+                self->receiveRaw(json{
+                    {"status", "ok"}, {"retcode", 0}, {"echo", echo},
+                    {"data", {{"echoed_action", action}}}
+                }.dump());
+            }
+        }).detach();
+        return true;
+    }, 60001);
+
+    ConnectionConfig conn;
+    conn.id = "http_e2e"; conn.type = "http_server"; conn.host = "127.0.0.1"; conn.port = 0; conn.messageFormat = "array";
+    CHECK_EQ(hub->endpointsFor(conn).size(), std::size_t(1));
+    CHECK_EQ(hub->endpointsFor(conn)[0].selfId(), int64_t(60001));
+
+    // 1. HTTP 动作透传 + 响应体自动 string → array 转换。
+    HttpRequestData req;
+    req.method = "POST"; req.uri = "/get_msg"; req.body = R"({"message_id":55,"echo":"cli-1"})";
+    const auto res = handleHttpAction(hub, conn, req);
+    CHECK_EQ(res.status, 200);
+    const auto body = json::parse(res.body);
+    CHECK_EQ(body["echo"].get<std::string>(), std::string("cli-1"));
+    CHECK(body["data"]["message"].is_array());
+    CHECK_EQ(body["data"]["message"][0]["type"].get<std::string>(), std::string("face"));
+    CHECK_EQ(body["data"]["message_format"].get<std::string>(), std::string("array"));
+
+    // 2. HTTP 流式动作透传（\r\n\r\n 分帧）。
+    HttpRequestData sreq;
+    sreq.method = "POST"; sreq.uri = "/test_download_stream"; sreq.body = R"({"echo":"st-1"})";
+    std::vector<std::string> frames;
+    const auto sres = handleHttpAction(hub, conn, sreq, [&](const std::string& f) { frames.push_back(f); });
+    CHECK(sres.alreadyStreamed);
+    CHECK_EQ(frames.size(), std::size_t(2));
+    CHECK_EQ(json::parse(frames[0])["data"]["data"].get<std::string>(), std::string("chunk-1"));
+    CHECK_EQ(json::parse(frames[0])["echo"].get<std::string>(), std::string("st-1"));
+    CHECK_EQ(json::parse(frames[1])["data"]["data"].get<std::string>(), std::string("done"));
+
+    // 3. WS dispatchAction 透传任意扩展动作。
+    std::promise<std::string> wsDone;
+    auto wsFut = wsDone.get_future();
+    dispatchAction(hub, conn, 60001, R"({"action":"custom_upstream_api","params":{"k":1},"echo":"ws-9"})",
+        [&](const std::string& s) { wsDone.set_value(s); });
+    CHECK(wsFut.wait_for(std::chrono::seconds(5)) == std::future_status::ready);
+    const auto wsJson = json::parse(wsFut.get());
+    CHECK_EQ(wsJson["echo"].get<std::string>(), std::string("ws-9"));
+    CHECK_EQ(wsJson["data"]["echoed_action"].get<std::string>(), std::string("custom_upstream_api"));
+
+    hub->stop();
+}
+
 }  // namespace
 
 /// 参数为测试名的一部分时只跑匹配的测试。

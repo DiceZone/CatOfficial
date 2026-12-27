@@ -54,6 +54,7 @@ export interface Bot {
   url?: string;
   token?: string;
   token_set?: boolean;
+  relay?: boolean;
   runtime?: OfficialRuntime;
 }
 
@@ -95,7 +96,7 @@ export interface Status {
   pending_restart: boolean;
   received: number;
   sent: number;
-  bots: { id: string; name: string; type: 'official' | 'onebot'; enabled: boolean; runtime?: OfficialRuntime }[];
+  bots: { id: string; name: string; type: 'official' | 'onebot'; enabled: boolean; relay?: boolean; runtime?: OfficialRuntime }[];
   connections: { id: string; name: string; type: ConnectionType; enabled: boolean; host: string; port: number; url: string; runtime: ConnectionRuntime }[];
   counts: { users: number; groups: number; bound: number; messages: number };
 }

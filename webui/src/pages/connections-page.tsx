@@ -45,8 +45,8 @@ function ConnectionCard({ conn, bots, onEdit, onDelete, onToggle }: {
   const locale = currentLocale();
   const Icon = iconOf(conn.type);
   const rt = conn.runtime ?? {};
-  const officials = bots.filter((b) => b.type === 'official');
-  const served = conn.bots && conn.bots.length ? officials.filter((b) => conn.bots!.includes(b.id)) : null;
+  const servable = bots.filter((b) => b.type === 'official' || (b.type === 'onebot' && b.relay));
+  const served = conn.bots && conn.bots.length ? servable.filter((b) => conn.bots!.includes(b.id)) : null;
 
   let tone: 'ok' | 'warn' | 'off' = 'off';
   let status = t('status.disabled');
@@ -107,7 +107,7 @@ function ConnectionCard({ conn, bots, onEdit, onDelete, onToggle }: {
         </dl>
         {reverseErrors.length > 0 && (
           <p className="break-all rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
-            {reverseErrors.map(([id, s]) => { const b = officials.find((x) => x.id === id); return `${b ? botLabel(b) : id}：${s.error}`; }).join('；')}
+            {reverseErrors.map(([id, s]) => { const b = servable.find((x) => x.id === id); return `${b ? botLabel(b) : id}：${s.error}`; }).join('；')}
           </p>
         )}
 
@@ -129,12 +129,12 @@ function ConnectionForm({ draft, onChange, bots }: { draft: Partial<Connection>;
   const { t } = useTranslation();
   const set = (patch: Partial<Connection>) => onChange({ ...draft, ...patch });
   const type = draft.type!;
-  const officials = bots.filter((b) => b.type === 'official');
+  const servable = bots.filter((b) => b.type === 'official' || (b.type === 'onebot' && b.relay));
   const selected = new Set(draft.bots ?? []);
   const toggleBot = (id: string) => {
     const next = new Set(selected);
     if (next.has(id)) next.delete(id); else next.add(id);
-    set({ bots: officials.map((b) => b.id).filter((x) => next.has(x)) });
+    set({ bots: servable.map((b) => b.id).filter((x) => next.has(x)) });
   };
   return (
     <div className="space-y-4">
@@ -172,8 +172,8 @@ function ConnectionForm({ draft, onChange, bots }: { draft: Partial<Connection>;
       <Toggle label={t('connections.report_self')} hint={t('connections.report_self_hint')} checked={!!draft.report_self} onChange={(v) => set({ report_self: v })} />
       <Field label={t('connections.bots')} hint={t('connections.bots_hint')}>
         <div className="flex flex-wrap gap-2">
-          {officials.length === 0 && <span className="text-sm text-muted-foreground">—</span>}
-          {officials.map((b) => (
+          {servable.length === 0 && <span className="text-sm text-muted-foreground">—</span>}
+          {servable.map((b) => (
             <button key={b.id} type="button" onClick={() => toggleBot(b.id)} aria-pressed={selected.has(b.id)}
               className={cn('rounded-full border px-3 py-1 text-sm transition-colors', selected.has(b.id) ? 'border-primary bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-accent')}>
               {botLabel(b)}

@@ -8,6 +8,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
+import { Badge } from '@/components/ui/badge';
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { PlatformIcon, PlatformLabel } from '@/components/platform-icon';
@@ -76,14 +77,17 @@ function BotCard({ bot, onEdit, onDelete, onToggle, onQr }: {
             <dd className="truncate text-right font-mono" title={bot.connection === 'forward' ? bot.url : reverseUrl(bot)}>{bot.connection === 'forward' ? bot.url : reverseUrl(bot)}</dd>
           </>}
           <dt className="text-muted-foreground">{t('bots.self_id')}</dt><dd className="truncate text-right font-mono">{rt?.self_id || '—'}</dd>
-          {official && rt?.running && <>
+          {(official || bot.relay) && rt?.running && <>
             <dt className="text-muted-foreground">{t('bots.received')} / {t('bots.sent')}</dt><dd className="text-right font-mono">{rt.received ?? 0} / {rt.sent ?? 0}</dd>
           </>}
         </dl>
         {state.detail && <p className="break-all rounded-md bg-muted/60 px-3 py-2 text-xs text-muted-foreground">{state.detail}</p>}
 
         <div className="mt-auto flex items-center justify-between gap-3 border-t pt-4">
-          <PlatformLabel type={official ? 'official' : 'onebot'} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <PlatformLabel type={official ? 'official' : 'onebot'} />
+            {!official && bot.relay && <Badge variant="info">{t('bots.relay_badge')}</Badge>}
+          </div>
           <label className="flex items-center gap-2 text-sm text-muted-foreground">
             {t('common.enabled')}<Switch checked={bot.enabled} onCheckedChange={onToggle} aria-label={t('common.enabled')} />
           </label>
@@ -151,6 +155,7 @@ function OneBotForm({ draft, set }: { draft: Partial<Bot>; set: (p: Partial<Bot>
       <Field label={t('bots.token')} hint={draft.token_set ? t('bots.token_keep') : undefined} id="bot-token">
         <Input id="bot-token" type="password" autoComplete="new-password" value={draft.token ?? ''} onChange={(e) => set({ token: e.target.value.trim() })} />
       </Field>
+      <Toggle label={t('bots.relay')} hint={t('bots.relay_hint')} checked={!!draft.relay} onChange={(v) => set({ relay: v })} />
     </div>
   );
 }
@@ -240,7 +245,7 @@ export function BotsPage() {
         <DropdownMenuItem onClick={() => setAdding({ kind: 'official', step: 'qr', draft: { type: 'official', enabled: true, name: '', mode: 'websocket', auto_ack_interactions: true, subscribe_group_member_events: false } })}>
           <PlatformIcon type="official" className="mr-2" />{t('bots.add_official')}
         </DropdownMenuItem>
-        <DropdownMenuItem onClick={() => setAdding({ kind: 'onebot', draft: { type: 'onebot', enabled: true, name: '', connection: 'reverse', host: '127.0.0.1', port: nextPort(), url: 'ws://127.0.0.1:3001', token: '' } })}>
+        <DropdownMenuItem onClick={() => setAdding({ kind: 'onebot', draft: { type: 'onebot', enabled: true, name: '', connection: 'reverse', host: '127.0.0.1', port: nextPort(), url: 'ws://127.0.0.1:3001', token: '', relay: false } })}>
           <PlatformIcon type="onebot" className="mr-2" />{t('bots.add_onebot')}
         </DropdownMenuItem>
       </DropdownMenuContent>
