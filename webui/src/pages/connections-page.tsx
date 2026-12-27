@@ -220,7 +220,7 @@ export function ConnectionsPage() {
 
   return (
     <>
-      <PageHeader title={t('connections.title')} description={t('connections.description')} actions={addMenu} />
+      <PageHeader title={t('connections.title')} description={t('connections.description')} actions={list.length > 0 ? addMenu : undefined} />
       {conns.isLoading ? null : list.length === 0
         ? <EmptyState icon={PlugZap} title={t('connections.empty')} hint={t('connections.empty_hint')} action={addMenu} />
         : <CardGrid>{list.map((c) => (

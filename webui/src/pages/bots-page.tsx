@@ -252,7 +252,7 @@ export function BotsPage() {
 
   return (
     <>
-      <PageHeader title={t('bots.title')} description={t('bots.description')} actions={addMenu} />
+      <PageHeader title={t('bots.title')} description={t('bots.description')} actions={list.length > 0 ? addMenu : undefined} />
       {bots.isLoading ? null : list.length === 0
         ? <EmptyState icon={BotIcon} title={t('bots.empty')} hint={t('bots.empty_hint')} action={addMenu} />
         : <CardGrid>{list.map((b) => (
