@@ -62,7 +62,7 @@ export function botLabel(b: Pick<Bot, 'name' | 'app_id' | 'id' | 'runtime'>): st
   return b.name || b.runtime?.display_name || b.runtime?.nickname || b.app_id || b.id;
 }
 
-export type ConnectionType = 'http_server' | 'ws_server' | 'http_client' | 'ws_client';
+export type ConnectionType = 'http_server' | 'http_sse' | 'ws_server' | 'http_client' | 'ws_client';
 
 export interface ConnectionRuntime {
   listening?: boolean;

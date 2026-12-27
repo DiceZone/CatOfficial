@@ -40,7 +40,7 @@ function botTone(b: Status['bots'][number]): 'ok' | 'warn' | 'off' {
 function connectionStatus(c: Status['connections'][number], t: (k: string, o?: Record<string, unknown>) => string): { tone: 'ok' | 'warn' | 'off'; text: string } {
   if (!c.enabled) return { tone: 'off', text: t('status.disabled') };
   const rt = c.runtime ?? {};
-  if (c.type === 'ws_server') return { tone: (rt.clients ?? 0) > 0 ? 'ok' : 'warn', text: t('connections.clients', { count: rt.clients ?? 0 }) };
+  if (c.type === 'ws_server' || c.type === 'http_sse') return { tone: (rt.clients ?? 0) > 0 ? 'ok' : 'warn', text: t('connections.clients', { count: rt.clients ?? 0 }) };
   if (c.type === 'http_server') return { tone: 'ok', text: t('connections.listening') };
   if (c.type === 'ws_client') {
     const states = Object.values(rt.reverse ?? {});
@@ -52,7 +52,7 @@ function connectionStatus(c: Status['connections'][number], t: (k: string, o?: R
   return last.ok ? { tone: 'ok', text: t('connections.last_ok', { status: last.status }) } : { tone: 'warn', text: t('connections.last_failed', { error: last.error || `HTTP ${last.status}` }) };
 }
 
-const CONN_ICON = { http_server: Server, ws_server: Plug, http_client: Send, ws_client: Globe } as const;
+const CONN_ICON = { http_server: Server, http_sse: Radio, ws_server: Plug, http_client: Send, ws_client: Globe } as const;
 
 export function DashboardPage() {
   const { t } = useTranslation();

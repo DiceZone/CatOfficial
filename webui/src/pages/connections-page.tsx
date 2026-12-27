@@ -1,7 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, Globe, MoreHorizontal, Pencil, Plug, PlugZap, Plus, Send, Server, Trash2 } from 'lucide-react';
+import { ChevronDown, Globe, MoreHorizontal, Pencil, Plug, PlugZap, Plus, Radio, Send, Server, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -19,18 +19,20 @@ import { formatTime } from '@/lib/utils';
 
 const TYPES: { type: ConnectionType; icon: React.ComponentType<{ className?: string }> }[] = [
   { type: 'http_server', icon: Server },
+  { type: 'http_sse', icon: Radio },
   { type: 'http_client', icon: Send },
   { type: 'ws_server', icon: Plug },
   { type: 'ws_client', icon: Globe },
 ];
 const iconOf = (type: ConnectionType) => TYPES.find((x) => x.type === type)?.icon ?? Plug;
-const isServer = (type?: ConnectionType) => type === 'http_server' || type === 'ws_server';
+const isServer = (type?: ConnectionType) => type === 'http_server' || type === 'http_sse' || type === 'ws_server';
 
 function defaults(type: ConnectionType, existing: Connection[]): Partial<Connection> {
   const used = new Set(existing.map((c) => c.port));
   const port = (base: number) => { let p = base; while (used.has(p)) p++; return p; };
   const base: Partial<Connection> = { type, enabled: true, token: '', message_format: 'array', report_self: false, bots: [] };
   if (type === 'http_server') return { ...base, name: 'HTTP 服务端', host: '127.0.0.1', port: port(5700) };
+  if (type === 'http_sse') return { ...base, name: 'HTTP SSE 服务端', host: '127.0.0.1', port: port(5800) };
   if (type === 'ws_server') return { ...base, name: 'WebSocket 服务端', host: '127.0.0.1', port: port(6700), heartbeat_interval: 30000 };
   if (type === 'http_client') return { ...base, name: 'HTTP 上报', url: 'http://127.0.0.1:8080/', timeout: 5 };
   return { ...base, name: 'WebSocket 反向连接', url: 'ws://127.0.0.1:8080/onebot/v11/ws', heartbeat_interval: 30000, reconnect_interval: 3000 };
@@ -50,7 +52,7 @@ function ConnectionCard({ conn, bots, onEdit, onDelete, onToggle }: {
   let status = t('status.disabled');
   if (conn.enabled) {
     if (isServer(conn.type)) {
-      if (rt.listening) { tone = (rt.clients ?? 0) > 0 || conn.type === 'http_server' ? 'ok' : 'warn'; status = conn.type === 'ws_server' ? t('connections.clients', { count: rt.clients ?? 0 }) : t('connections.listening'); }
+      if (rt.listening) { tone = (rt.clients ?? 0) > 0 || conn.type === 'http_server' ? 'ok' : 'warn'; status = conn.type !== 'http_server' ? t('connections.clients', { count: rt.clients ?? 0 }) : t('connections.listening'); }
       else { tone = 'warn'; status = t('status.pending'); }
     } else if (conn.type === 'ws_client') {
       const states = Object.values(rt.reverse ?? {});

@@ -85,18 +85,21 @@ CatOfficial-beta/
 
 ## OneBot 连接
 
-四类连接与 NapCat 的划分一致：
+五类连接与 NapCat 的划分一致：
 
 | 类型 | 说明 |
 |---|---|
-| `http_server` | HTTP API：`POST /{action}`，参数可放 JSON 请求体、表单或查询串 |
-| `ws_server` | 正向 WebSocket：`/` 收事件并调用动作；`/event` 只收事件；`/api` 只调用动作 |
-| `http_client` | HTTP POST 上报；设了令牌时带 `X-Signature: sha1=…`；响应体可做快速回复（`reply`、`auto_escape`、`at_sender`） |
+| `http_server` | HTTP API：`POST /{action}`，参数可放 JSON（含 JSON5）请求体、表单或查询串，同名时以查询串为准；`GET /_events` 以 SSE 推送事件 |
+| `http_sse` | 与 `http_server` 相同，另外把流式动作的数据帧也发给 `/_events` 的客户端 |
+| `ws_server` | 正向 WebSocket：`/` 收事件并调用动作；`/api` 只调用动作 |
+| `http_client` | HTTP POST 上报；设了令牌时带 `X-Signature: sha1=…`；响应体可做快速回复（`reply`、`auto_escape`、`at_sender`，`at_sender` 默认为 false）与加群审批（`approve`、`reason`） |
 | `ws_client` | 反向 WebSocket（Universal）：每个机器人一条连接，带 `X-Self-ID`；断线按 `reconnect_interval` 重连 |
 
-鉴权用 `Authorization: Bearer <令牌>`，或查询参数 `access_token`。
+鉴权用 `Authorization: Bearer <令牌>`，或查询参数 `access_token`。HTTP 连接没有设置令牌时，只接受本机页面、同一主机的页面和非浏览器程序的请求，其他网站的网页会收到 403。
 
-反向 WebSocket、HTTP POST 上报与原 QQ 机器人的地址可以是 `wss://` / `https://`。`http_server` 与 `ws_server` 本身不带 TLS，需要让外网应用以 `wss://` 接入时，请在前面放 Nginx、Caddy 等反向代理。一个连接服务多个官方机器人时，事件带各自的 `self_id`；调用动作时用参数 `self_id`（或请求头 `X-Self-ID`）指定机器人，不指定则用第一个。开启「上报自身消息」后，机器人发出的消息以 `message_sent` 事件上报。
+`get_file`、`get_image`、`get_record` 与 `download_file_stream` 等读取文件的动作，按路径只能读取 CatOfficial 自己的临时目录与图片缓存。
+
+反向 WebSocket、HTTP POST 上报与原 QQ 机器人的地址可以是 `wss://` / `https://`。`http_server`、`http_sse` 与 `ws_server` 本身不带 TLS，需要让外网应用以 `wss://` 接入时，请在前面放 Nginx、Caddy 等反向代理。一个连接服务多个官方机器人时，事件带各自的 `self_id`；调用动作时用参数 `self_id`（或请求头 `X-Self-ID`）指定机器人，不指定则用第一个。开启「上报自身消息」后，机器人发出的消息以 `message_sent` 事件上报。
 
 配置文件里的写法：
 

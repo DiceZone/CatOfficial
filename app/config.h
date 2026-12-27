@@ -3,7 +3,7 @@
 // 配置文件（JSON）。
 //   bots：要接入的机器人。official 为 QQ 官方机器人；onebot 为普通 QQ 号上的 OneBot 实现
 //         （如 NapCat），只用于官民绑定时认出真实 QQ 号与群号。
-//   connections：OneBot 连接。写法沿用 NapCat 的四类：http_server / ws_server 由 CatOfficial
+//   connections：OneBot 连接。写法沿用 NapCat 的五类：http_server / http_sse / ws_server 由 CatOfficial
 //         监听，http_client（HTTP POST 上报）/ ws_client（反向 WebSocket）由 CatOfficial 连出去。
 //         每个连接可以指定服务哪些官方机器人，留空表示全部。
 
