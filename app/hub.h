@@ -110,10 +110,59 @@ public:
         return it == legacies_.end() ? nullptr : it->second;
     }
 
+    /// 统一机器人端点：同时封装官方机器人（Relay）与开启透传的 OneBot 机器人（LegacyClient）。
+    struct Endpoint {
+        std::shared_ptr<Relay> official;
+        std::shared_ptr<LegacyClient> onebot;
+
+        explicit operator bool() const { return official != nullptr || onebot != nullptr; }
+        bool operator==(const Endpoint& o) const { return official == o.official && onebot == o.onebot; }
+        bool operator!=(const Endpoint& o) const { return !(*this == o); }
+        std::string id() const { return official ? official->id() : onebot ? onebot->id() : std::string(); }
+        int64_t selfId() const { return official ? official->selfId() : onebot ? onebot->selfId() : int64_t(0); }
+        json lifecycle(const std::string& subType) const {
+            return official ? official->lifecycle(subType) : onebot->lifecycle(subType);
+        }
+        json heartbeat(int interval) const {
+            return official ? official->heartbeat(interval) : onebot->heartbeat(interval);
+        }
+        void handle(const std::string& action, const json& params, Relay::Done done, Relay::StreamSink sink = {}) const {
+            if (official) official->handle(action, params, std::move(done), std::move(sink));
+            else if (onebot) onebot->handle(action, params, std::move(done), std::move(sink));
+        }
+        void quickOperation(const json& event, const json& op) const {
+            if (official) official->quickOperation(event, op);
+            else if (onebot) onebot->quickOperation(event, op);
+        }
+    };
+
     /// 连接服务的官方机器人（按配置顺序）。
     std::vector<std::shared_ptr<Relay>> relaysFor(const ConnectionConfig& conn) const {
         std::vector<std::shared_ptr<Relay>> out;
         for (const auto& r : relays()) if (conn.serves(r->id())) out.push_back(r);
+        return out;
+    }
+
+    /// 全部可提供下游服务的机器人（官方机器人 + 开启透传的 OneBot 机器人，按配置顺序）。
+    std::vector<Endpoint> endpoints() const {
+        std::lock_guard lock(mu_);
+        std::vector<Endpoint> out;
+        for (const auto& b : config_.bots) {
+            if (!b.enabled) continue;
+            if (b.official()) {
+                for (const auto& r : relays_) if (r->id() == b.id) { out.push_back(Endpoint{r, nullptr}); break; }
+            } else {
+                if (auto it = legacies_.find(b.id); it != legacies_.end() && it->second->relayEnabled())
+                    out.push_back(Endpoint{nullptr, it->second});
+            }
+        }
+        return out;
+    }
+
+    /// 连接服务的机器人（官方机器人 + 开启透传的 OneBot 机器人，按配置顺序）。
+    std::vector<Endpoint> endpointsFor(const ConnectionConfig& conn) const {
+        std::vector<Endpoint> out;
+        for (const auto& ep : endpoints()) if (conn.serves(ep.id())) out.push_back(ep);
         return out;
     }
 
@@ -143,23 +192,35 @@ public:
     void emitTo(const std::string& connId, const std::string& botId, const json& event) { dispatch(&connId, botId, event); }
     void emit(const std::string& botId, const json& event) { dispatch(nullptr, botId, event); }
 
-    /// 字符串/数组格式的连接：转换消息体并同步 message_format（顶层事件、data、data.messages[]、data[].lastestMsg）。
+    /// 字符串/数组格式的连接：双向转换消息体并同步 message_format（顶层事件、data、data.messages[]、data[].lastestMsg）。
     static json formatted(const json& value, bool asString) {
         json out = value;
         auto convert = [asString](json& obj) {
             if (!obj.is_object() || !obj.contains("message")) return;
-            const bool isMessageObj = obj["message"].is_array() || obj.contains("message_format");
+            const auto postType = obj.value("post_type", std::string());
+            const bool isMessageObj = obj["message"].is_array()
+                || obj.contains("message_format")
+                || obj.contains("message_type")
+                || postType == "message"
+                || postType == "message_sent";
             if (!isMessageObj) return;
             if (asString) {
                 if (obj["message"].is_array()) {
                     const auto raw = obj.contains("raw_message") && obj["raw_message"].is_string()
                         ? obj["raw_message"].get<std::string>()
-                        : event::trim(onebot::toCq(obj["message"]));
+                        : onebot::toCq(obj["message"]);
                     obj["message"] = raw;
                 }
                 obj["message_format"] = "string";
-            } else if (obj["message"].is_array() && !obj.contains("message_format")) {
-                obj["message_format"] = "array";
+            } else {
+                if (obj["message"].is_string()) {
+                    const auto raw = obj["message"].get<std::string>();
+                    if (!obj.contains("raw_message") || !obj["raw_message"].is_string()) obj["raw_message"] = raw;
+                    obj["message"] = onebot::parseCq(raw);
+                    obj["message_format"] = "array";
+                } else if (obj["message"].is_array() && !obj.contains("message_format")) {
+                    obj["message_format"] = "array";
+                }
             }
         };
         convert(out);
@@ -182,15 +243,15 @@ public:
 
     void handle(const ConnectionConfig& conn, int64_t selfIdHint, const std::string& action, const json& params,
                 Relay::Done done, Relay::StreamSink streamSink = {}) {
-        auto candidates = relaysFor(conn);
+        auto candidates = endpointsFor(conn);
         int64_t wanted = selfIdHint;
         if (params.is_object() && params.contains("self_id")) if (const auto n = onebot::number(params["self_id"])) wanted = *n;
-        std::shared_ptr<Relay> target;
-        for (const auto& r : candidates) if (wanted && r->selfId() == wanted) { target = r; break; }
+        Endpoint target;
+        for (const auto& ep : candidates) if (wanted && ep.selfId() == wanted) { target = ep; break; }
         if (!target && !wanted && !candidates.empty()) target = candidates.front();
-        if (!target) { done(Relay::failed(1400, wanted ? "这个连接没有服务 self_id 为 " + std::to_string(wanted) + " 的机器人" : "这个连接还没有可用的官方机器人")); return; }
+        if (!target) { done(Relay::failed(1400, wanted ? "这个连接没有服务 self_id 为 " + std::to_string(wanted) + " 的机器人" : "这个连接还没有可用的机器人")); return; }
         const bool asString = conn.messageFormat == "string";
-        target->handle(action, params, [done, asString](json response) { done(formatted(response, asString)); }, std::move(streamSink));
+        target.handle(action, params, [done, asString](json response) { done(formatted(response, asString)); }, std::move(streamSink));
     }
 
     webhook::Reply acceptWebhook(const std::string& appId, const std::string& timestamp, const std::string& signature, const std::string& raw) {
@@ -265,6 +326,86 @@ public:
 
     /// 按当前运行状态（以及触发的消息，可为空）填好变量。
     ReplyVariables variables(const Relay* relay, const event::MessageEvent* e) {
+        ReplyVariables v = baseVariables();
+        if (relay) {
+            v["bot_name"] = relay->displayName();
+            v["bot_appid"] = relay->config().appId;
+            v["bot_received"] = std::to_string(relay->received());
+            v["bot_sent"] = std::to_string(relay->sent());
+        }
+        if (e) {
+            const bool group = e->scene != event::Scene::direct;
+            const auto name = store_->name(Kind::user, e->senderId);
+            v["sender"] = name.empty() ? e->username : name;
+            v["sender_card"] = e->memberNickname.empty() ? v["sender"] : e->memberNickname;
+            v["sender_id"] = std::to_string(store_->number(Kind::user, e->senderId));
+            v["sender_openid"] = e->senderId;
+            v["message"] = event::trim(e->content);
+            if (group) {
+                const auto peer = e->scene == event::Scene::channel ? "channel:" + e->targetId : e->targetId;
+                v["group"] = store_->name(Kind::group, peer);
+                v["group_id"] = std::to_string(store_->number(Kind::group, peer));
+                v["group_openid"] = e->targetId;
+            }
+        }
+        return v;
+    }
+
+    ReplyVariables variablesForLegacy(const LegacyClient* legacy, const json* ev) {
+        ReplyVariables v = baseVariables();
+        if (legacy) {
+            v["bot_name"] = legacy->displayName();
+            v["bot_appid"] = "";
+            v["bot_received"] = std::to_string(legacy->received());
+            v["bot_sent"] = std::to_string(legacy->sent());
+        }
+        if (ev && ev->is_object()) {
+            const bool group = ev->value("message_type", std::string()) == "group";
+            const auto sender = ev->contains("sender") && (*ev)["sender"].is_object() ? (*ev)["sender"] : json::object();
+            const auto nick = sender.value("nickname", std::string());
+            const auto card = sender.value("card", std::string());
+            v["sender"] = nick;
+            v["sender_card"] = card.empty() ? nick : card;
+            if (const auto uid = onebot::number(ev->value("user_id", json()))) v["sender_id"] = std::to_string(*uid);
+            v["sender_openid"] = "";
+            const auto plain = LegacyClient::plainText(ev->contains("message") ? (*ev)["message"] : json(ev->value("raw_message", std::string())));
+            v["message"] = event::trim(plain);
+            if (group) {
+                v["group"] = ev->value("group_name", std::string());
+                if (const auto gid = onebot::number(ev->value("group_id", json()))) v["group_id"] = std::to_string(*gid);
+                v["group_openid"] = "";
+            }
+        }
+        return v;
+    }
+
+    uint64_t received() const {
+        uint64_t n = 0;
+        for (const auto& r : relays()) n += r->received();
+        std::lock_guard lock(mu_);
+        for (const auto& [id, l] : legacies_) if (l->relayEnabled()) n += l->received();
+        return n;
+    }
+    uint64_t sent() const {
+        uint64_t n = 0;
+        for (const auto& r : relays()) n += r->sent();
+        std::lock_guard lock(mu_);
+        for (const auto& [id, l] : legacies_) if (l->relayEnabled()) n += l->sent();
+        return n;
+    }
+
+private:
+    struct Entry {
+        std::string connId;
+        std::vector<std::string> bots;   // 空 = 全部
+        bool reportSelf = false;
+        bool asString = false;
+        Sink sink;
+    };
+
+    void say(LogLevel level, const std::string& message) const { if (log_) log_(level, message); }
+
+    ReplyVariables baseVariables() {
         ReplyVariables v;
         const auto now = std::time(nullptr);
         const auto up = static_cast<int64_t>(now - started_);
@@ -294,55 +435,22 @@ public:
         v["mem_used"] = mb(info.memUsedMB);
         v["mem_total"] = mb(info.memTotalMB);
         v["process_memory"] = mb(info.procMemMB);
-        const auto running = relays();
+        const auto active = endpoints();
         const auto cfg = config();
         int online = 0, onebot = 0, conns = 0;
-        for (const auto& r : running) if (r->bot()->online()) ++online;
+        for (const auto& ep : active) {
+            if ((ep.official && ep.official->bot()->online()) || (ep.onebot && ep.onebot->online())) ++online;
+        }
         for (const auto& b : cfg.bots) if (b.enabled && !b.official()) ++onebot;
         for (const auto& c : cfg.connections) if (c.enabled) ++conns;
-        v["bot_count"] = std::to_string(running.size());
+        v["bot_count"] = std::to_string(active.size());
         v["bots_online"] = std::to_string(online);
         v["onebot_bots"] = std::to_string(onebot);
         v["connections"] = std::to_string(conns);
         v["received"] = std::to_string(received());
         v["sent"] = std::to_string(sent());
-        if (relay) {
-            v["bot_name"] = relay->displayName();
-            v["bot_appid"] = relay->config().appId;
-            v["bot_received"] = std::to_string(relay->received());
-            v["bot_sent"] = std::to_string(relay->sent());
-        }
-        if (e) {
-            const bool group = e->scene != event::Scene::direct;
-            const auto name = store_->name(Kind::user, e->senderId);
-            v["sender"] = name.empty() ? e->username : name;
-            v["sender_card"] = e->memberNickname.empty() ? v["sender"] : e->memberNickname;
-            v["sender_id"] = std::to_string(store_->number(Kind::user, e->senderId));
-            v["sender_openid"] = e->senderId;
-            v["message"] = event::trim(e->content);
-            if (group) {
-                const auto peer = e->scene == event::Scene::channel ? "channel:" + e->targetId : e->targetId;
-                v["group"] = store_->name(Kind::group, peer);
-                v["group_id"] = std::to_string(store_->number(Kind::group, peer));
-                v["group_openid"] = e->targetId;
-            }
-        }
         return v;
     }
-
-    uint64_t received() const { uint64_t n = 0; for (const auto& r : relays()) n += r->received(); return n; }
-    uint64_t sent() const { uint64_t n = 0; for (const auto& r : relays()) n += r->sent(); return n; }
-
-private:
-    struct Entry {
-        std::string connId;
-        std::vector<std::string> bots;   // 空 = 全部
-        bool reportSelf = false;
-        bool asString = false;
-        Sink sink;
-    };
-
-    void say(LogLevel level, const std::string& message) const { if (log_) log_(level, message); }
 
     /// 对比前后两份机器人配置：停掉删除、停用或改过的，启动新增与改过的。
     void applyBots(const std::vector<BotConfig>& before, const std::vector<BotConfig>& after) {
@@ -400,9 +508,7 @@ private:
                 if (b.webhook) webhooks_.bind(b.appId, b.id, relay);
                 relay->start();
             } else {
-                auto client = std::make_shared<LegacyClient>(b, [weak](const LegacyMessage& m) {
-                    if (auto self = weak.lock()) self->bind()->onLegacy(m);
-                }, log_);
+                auto client = std::make_shared<LegacyClient>(b, legacyHooksFor(b), log_);
                 { std::lock_guard lock(mu_); legacies_[b.id] = client; }
                 client->start();
             }
@@ -448,6 +554,56 @@ private:
             return fn ? fn() : false;
         };
         return hooks;
+    }
+
+    LegacyClient::Hooks legacyHooksFor(const BotConfig& b) {
+        std::weak_ptr<Hub> weak = weak_from_this();
+        LegacyClient::Hooks hooks;
+        const auto id = b.id;
+        hooks.onBindMessage = [weak](const LegacyMessage& m) {
+            if (auto self = weak.lock()) self->bind()->onLegacy(m);
+        };
+        hooks.onEvent = [weak, id](const json& event) {
+            if (auto self = weak.lock()) self->emit(id, event);
+        };
+        hooks.intercept = [weak](LegacyClient& client, const json& event) {
+            auto self = weak.lock();
+            return self && self->customReply(client, event);
+        };
+        return hooks;
+    }
+
+    /// 透传 OneBot 机器人的自定义回复；命中且 pass_through == false 时返回 true（不再转发下游）。
+    bool customReply(LegacyClient& client, const json& event) {
+        auto service = replies();
+        if (!service || !event.is_object()) return false;
+        const bool group = event.value("message_type", std::string()) == "group";
+        const auto groupId = onebot::number(event.value("group_id", json())).value_or(0);
+        const auto userId = onebot::number(event.value("user_id", json())).value_or(0);
+        if ((group && groupId == 0) || (!group && userId == 0)) return false;
+
+        ReplyInput in;
+        in.botId = client.id();
+        in.group = group;
+        in.conversation = group ? ("g:" + std::to_string(groupId)) : ("u:" + std::to_string(userId));
+        in.text = event::trim(LegacyClient::plainText(event.contains("message") ? event["message"] : json(event.value("raw_message", std::string()))));
+        auto match = service->match(in);
+        if (!match) return false;
+        const auto text = service->render(match->result, variablesForLegacy(&client, &event), match->captures);
+        if (text.empty()) return !match->rule.passThrough;
+        json segments = json::array();
+        if (match->rule.format == "markdown") segments.push_back(json{{"type", "markdown"}, {"data", {{"content", text}}}});
+        else segments.push_back(onebot::text(text));
+        say(LogLevel::info, "自定义回复「" + (match->rule.name.empty() ? match->rule.id : match->rule.name) + "」命中（OneBot 透传）");
+        auto log = log_;
+        json params = group
+            ? json{{"group_id", groupId}, {"message", std::move(segments)}}
+            : json{{"user_id", userId}, {"message", std::move(segments)}};
+        client.handle(group ? "send_group_msg" : "send_private_msg", params, [log](json r) {
+            if (r.value("status", std::string()) != "ok" && log)
+                log(LogLevel::warn, "自定义回复发送失败（OneBot 透传）：" + r.value("message", std::string()));
+        });
+        return !match->rule.passThrough;
     }
 
     /// 自定义回复；命中且不需要再转给 OneBot 应用时返回 true。

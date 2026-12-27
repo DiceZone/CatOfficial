@@ -509,7 +509,7 @@ private:
             ConnectionStats::get().clientDelta(c.id, 1);
             if (client->events) {
                 client->sink = hub_->addSink(c, c.bots, [socket](const json& event) { if (auto w = socket.lock()) w->sendText(event.dump()); });
-                for (const auto& r : hub_->relaysFor(c)) ws->sendText(r->lifecycle("connect").dump());
+                for (const auto& ep : hub_->endpointsFor(c)) ws->sendText(ep.lifecycle("connect").dump());
             }
         } else if (msg->type == ix::WebSocketMessageType::Message) {
             if (!client->open || !client->api) return;
@@ -983,22 +983,22 @@ private:
 
 // ── 反向 WebSocket ──────────────────────────────────────────
 
-/// 反向 WebSocket：一个机器人一条连接。
+/// 反向 WebSocket：一个机器人一条连接（同时支持官方机器人与开启透传的 OneBot 机器人）。
 class ReverseClient : public std::enable_shared_from_this<ReverseClient> {
 public:
-    ReverseClient(std::shared_ptr<Hub> hub, ConnectionConfig config, std::shared_ptr<Relay> relay)
-        : hub_(std::move(hub)), config_(std::move(config)), relay_(std::move(relay)) {}
+    ReverseClient(std::shared_ptr<Hub> hub, ConnectionConfig config, Hub::Endpoint endpoint)
+        : hub_(std::move(hub)), config_(std::move(config)), endpoint_(std::move(endpoint)) {}
 
     void connect() {
         if (stopped_) return;
         auto self = shared_from_this();
         // 还不知道 self_id（机器人尚未上线）时稍后再连，应用端靠 X-Self-ID 区分账号。
-        const auto selfId = relay_->selfId();
+        const auto selfId = endpoint_.selfId();
         if (selfId == 0) { state(false, "等待机器人上线"); retry(); return; }
-        const auto endpoint = splitUrl(config_.url);
-        client_ = drogon::WebSocketClient::newWebSocketClient(endpoint.origin);
+        const auto target = splitUrl(config_.url);
+        client_ = drogon::WebSocketClient::newWebSocketClient(target.origin);
         auto req = drogon::HttpRequest::newHttpRequest();
-        req->setPath(endpoint.path);
+        req->setPath(target.path);
         req->addHeader("X-Self-ID", std::to_string(selfId));
         req->addHeader("X-Client-Role", "Universal");
         req->addHeader("User-Agent", std::string("CatOfficial/") + kVersion);
@@ -1006,7 +1006,7 @@ public:
         client_->setMessageHandler([self](std::string&& message, const drogon::WebSocketClientPtr& client, const drogon::WebSocketMessageType& type) {
             if (type != drogon::WebSocketMessageType::Text) return;
             std::weak_ptr<drogon::WebSocketClient> weak = client;
-            dispatchAction(self->hub_, self->scoped(), self->relay_->selfId(), message, [weak](const std::string& response) {
+            dispatchAction(self->hub_, self->scoped(), self->endpoint_.selfId(), message, [weak](const std::string& response) {
                 if (auto c = weak.lock()) if (auto conn = c->getConnection(); conn && conn->connected()) conn->send(response);
             }, true);
         });
@@ -1020,10 +1020,10 @@ public:
             if (result != drogon::ReqResult::Ok) { self->state(false, drogon::to_string(result)); self->retry(); return; }
             self->state(true, {});
             std::weak_ptr<drogon::WebSocketClient> weak = client;
-            self->sink_ = self->hub_->addSink(self->config_, {self->relay_->id()}, [weak](const nlohmann::json& event) {
+            self->sink_ = self->hub_->addSink(self->config_, {self->endpoint_.id()}, [weak](const nlohmann::json& event) {
                 if (auto c = weak.lock()) if (auto conn = c->getConnection(); conn && conn->connected()) conn->send(event.dump());
             });
-            if (auto conn = client->getConnection()) conn->send(self->relay_->lifecycle("connect").dump());
+            if (auto conn = client->getConnection()) conn->send(self->endpoint_.lifecycle("connect").dump());
         });
     }
 
@@ -1033,12 +1033,12 @@ public:
         if (client_) client_->stop();
     }
 
-    const std::shared_ptr<Relay>& relay() const { return relay_; }
+    const Hub::Endpoint& endpoint() const { return endpoint_; }
 
 private:
-    ConnectionConfig scoped() const { auto c = config_; c.bots = {relay_->id()}; return c; }
+    ConnectionConfig scoped() const { auto c = config_; c.bots = {endpoint_.id()}; return c; }
     void state(bool connected, const std::string& error) {
-        ConnectionStats::get().setReverse(config_.id, relay_->id(),
+        ConnectionStats::get().setReverse(config_.id, endpoint_.id(),
             nlohmann::json{{"connected", connected}, {"error", error}, {"since", std::time(nullptr)}});
     }
     void retry() {
@@ -1050,7 +1050,7 @@ private:
 
     std::shared_ptr<Hub> hub_;
     ConnectionConfig config_;
-    std::shared_ptr<Relay> relay_;
+    Hub::Endpoint endpoint_;
     drogon::WebSocketClientPtr client_;
     std::atomic<bool> stopped_{false};
     int sink_ = 0;
@@ -1163,8 +1163,8 @@ public:
             } else if (conn.type == "http_client") {
                 rt.sink = addPostSink(h, conn);
             } else if (conn.type == "ws_client") {
-                for (const auto& r : h->relaysFor(conn)) {
-                    auto client = std::make_shared<ReverseClient>(h, conn, r);
+                for (const auto& ep : h->endpointsFor(conn)) {
+                    auto client = std::make_shared<ReverseClient>(h, conn, ep);
                     client->connect();
                     rt.reverse.push_back(client);
                 }
@@ -1199,11 +1199,11 @@ private:
         if (rt.conn.type != next.type) return false;
         if (next.server()) return rt.listener && rt.listener->sameAddress(next);
         if (next.type == "http_client") return sameConnection(rt.conn, next);
-        // 反向 WS：配置相同且服务的机器人实例没变（机器人被修改会换新实例）
+        // 反向 WS：配置相同且服务的机器人实例没变（机器人被修改或开关透传会换新列表）
         if (!sameConnection(rt.conn, next)) return false;
-        const auto relays = hub()->relaysFor(next);
-        if (relays.size() != rt.reverse.size()) return false;
-        for (std::size_t i = 0; i < relays.size(); ++i) if (relays[i] != rt.reverse[i]->relay()) return false;
+        const auto eps = hub()->endpointsFor(next);
+        if (eps.size() != rt.reverse.size()) return false;
+        for (std::size_t i = 0; i < eps.size(); ++i) if (eps[i] != rt.reverse[i]->endpoint()) return false;
         return true;
     }
 
@@ -1222,7 +1222,7 @@ private:
         std::weak_ptr<Hub> weak = hub();
         rt.heartbeat = drogon::app().getLoop()->runEvery(conn.heartbeatInterval / 1000.0, [weak, conn] {
             auto h = weak.lock(); if (!h) return;
-            for (const auto& r : h->relaysFor(conn)) h->emitTo(conn.id, r->id(), r->heartbeat(conn.heartbeatInterval));
+            for (const auto& ep : h->endpointsFor(conn)) h->emitTo(conn.id, ep.id(), ep.heartbeat(conn.heartbeatInterval));
         });
     }
 
@@ -1240,9 +1240,9 @@ private:
             req->addHeader("X-Self-ID", std::to_string(event.value("self_id", int64_t(0))));
             req->addHeader("User-Agent", std::string("CatOfficial/") + kVersion);
             if (!conn.token.empty()) req->addHeader("X-Signature", "sha1=" + hmacSha1Hex(conn.token, body));
-            client->sendRequest(req, [weak, event, id = conn.id](drogon::ReqResult result, const drogon::HttpResponsePtr& resp) {
+            client->sendRequest(req, [weak, event, conn](drogon::ReqResult result, const drogon::HttpResponsePtr& resp) {
                 const bool ok = result == drogon::ReqResult::Ok && resp && resp->statusCode() >= 200 && resp->statusCode() < 300;
-                ConnectionStats::get().setPost(id, json{{"ok", ok}, {"at", std::time(nullptr)},
+                ConnectionStats::get().setPost(conn.id, json{{"ok", ok}, {"at", std::time(nullptr)},
                     {"status", resp ? static_cast<int>(resp->statusCode()) : 0},
                     {"error", result == drogon::ReqResult::Ok ? std::string() : drogon::to_string(result)}});
                 auto hub = weak.lock();
@@ -1250,8 +1250,8 @@ private:
                 // 对齐 NapCat：HTTP POST 快速操作响应体使用 JSON5 解析
                 const auto parsed = json5::parse(resp->body());
                 if (!parsed || !parsed->is_object() || parsed->empty()) return;
-                const auto selfId = event.value("self_id", int64_t(0));
-                for (const auto& r : hub->relays()) if (r->selfId() == selfId) { r->quickOperation(event, *parsed); break; }
+                const auto selfId = onebot::number(event.value("self_id", json())).value_or(0);
+                for (const auto& ep : hub->endpointsFor(conn)) if (ep.selfId() == selfId) { ep.quickOperation(event, *parsed); break; }
             }, conn.timeout);
         });
     }

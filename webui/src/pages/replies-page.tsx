@@ -59,7 +59,7 @@ function ReplyForm({ open, onOpenChange, rule, variables, onSaved }: {
 }) {
   const { t } = useTranslation();
   const bots = useQuery({ queryKey: ['bots'], queryFn: api.bots });
-  const officials = (bots.data ?? []).filter((b) => b.type === 'official');
+  const servable = (bots.data ?? []).filter((b) => b.type === 'official' || (b.type === 'onebot' && b.relay));
   const [draft, setDraft] = React.useState<ReplyRule>(emptyRule);
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
@@ -187,11 +187,11 @@ function ReplyForm({ open, onOpenChange, rule, variables, onSaved }: {
                   options={[{ value: 'all', label: t('replies.scope_all') }, { value: 'group', label: t('replies.scope_group') }, { value: 'private', label: t('replies.scope_private') }]} />
               </Field>
             </div>
-            {officials.length > 1 && (
+            {servable.length > 1 && (
               <div className="space-y-2">
                 <Label>{t('replies.bots')}</Label>
                 <div className="flex flex-wrap gap-2">
-                  {officials.map((b) => {
+                  {servable.map((b) => {
                     const on = draft.bots.includes(b.id);
                     return <button key={b.id} type="button" onClick={() => set({ bots: on ? draft.bots.filter((x) => x !== b.id) : [...draft.bots, b.id] })}
                       className={cn('rounded-full border px-3 py-1 text-xs', on ? 'border-primary bg-primary/10 text-primary' : 'text-muted-foreground')}>{botLabel(b)}</button>;

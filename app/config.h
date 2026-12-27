@@ -2,18 +2,22 @@
 
 // 配置文件（JSON）。
 //   bots：要接入的机器人。official 为 QQ 官方机器人；onebot 为普通 QQ 号上的 OneBot 实现
-//         （如 NapCat），只用于官民绑定时认出真实 QQ 号与群号。
+//         （如 NapCat），默认用于官民绑定时认出真实 QQ 号与群号，开启 relay 后也可原样透传事件与动作。
 //   connections：OneBot 连接。写法沿用 NapCat 的五类：http_server / http_sse / ws_server 由 CatOfficial
 //         监听，http_client（HTTP POST 上报）/ ws_client（反向 WebSocket）由 CatOfficial 连出去。
-//         每个连接可以指定服务哪些官方机器人，留空表示全部。
+//         每个连接可以指定服务哪些机器人（官方机器人与开启透传的 OneBot 机器人），留空表示全部。
 
 #include <nlohmann/json.hpp>
 #include "platform/tray_settings.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace catofficial::app {
@@ -33,8 +37,10 @@ struct BotConfig {
     std::string host = "127.0.0.1";
     uint16_t port = 0;
     std::string url, token;
+    bool relay = false;                // 开启后作为透传中继接入下游 OneBot 连接（同时仍可参与官民绑定）
     bool official() const { return type == "official"; }
     bool reverse() const { return connection == "reverse"; }
+    bool servable() const { return official() || relay; }
     /// 重连才能生效的字段变了没有（名称、自动回应互动等可以就地更新）。
     bool sameConnection(const BotConfig& o) const {
         return type == o.type && enabled == o.enabled && appId == o.appId && appSecret == o.appSecret && webhook == o.webhook
@@ -222,6 +228,7 @@ inline Config parseConfig(const nlohmann::json& input) {
         bot.connection = b.value("connection", std::string(b.contains("url") && !b.contains("port") ? "forward" : "reverse"));
         bot.host = b.value("host", bot.host);
         bot.port = b.value("port", static_cast<uint16_t>(0));
+        bot.relay = b.value("relay", false);
         if (bot.id.empty() || !ids.insert(bot.id).second) throw std::runtime_error("bots 里的 id 不能为空或重复");
         if (bot.type != "official" && bot.type != "onebot") throw std::runtime_error("机器人类型只能是 official 或 onebot");
         const auto label = "OneBot 机器人「" + (bot.name.empty() ? bot.id : bot.name) + "」";
@@ -325,6 +332,61 @@ inline Config parseConfig(const nlohmann::json& input) {
     for (const auto& b : c.bots)
         if (b.enabled && b.type == "onebot" && b.reverse() && !ports.insert(b.port).second)
             throw std::runtime_error("OneBot 机器人「" + (b.name.empty() ? b.id : b.name) + "」的端口与其他连接重复");
+    // 防自环：开启透传的正向 OneBot 上游不能指向本机已启用的 ws_server 同一监听端口。
+    auto parseWsHostPort = [](const std::string& url) -> std::optional<std::pair<std::string, uint16_t>> {
+        const bool wss = url.rfind("wss://", 0) == 0;
+        const bool ws = url.rfind("ws://", 0) == 0;
+        if (!ws && !wss) return std::nullopt;
+        const std::size_t start = wss ? 6 : 5;
+        const std::size_t slash = url.find('/', start);
+        const std::size_t query = url.find('?', start);
+        const std::size_t end = std::min(slash, query);
+        std::string authority = url.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (const auto at = authority.rfind('@'); at != std::string::npos) authority = authority.substr(at + 1);
+        std::string host;
+        uint16_t port = wss ? 443 : 80;
+        if (!authority.empty() && authority.front() == '[') {
+            const auto close = authority.find(']');
+            if (close == std::string::npos) return std::nullopt;
+            host = authority.substr(1, close - 1);
+            if (close + 1 < authority.size() && authority[close + 1] == ':') {
+                try {
+                    const auto p = std::stoul(authority.substr(close + 2));
+                    if (p == 0 || p > 65535) return std::nullopt;
+                    port = static_cast<uint16_t>(p);
+                } catch (...) { return std::nullopt; }
+            }
+        } else {
+            const auto colon = authority.rfind(':');
+            if (colon != std::string::npos) {
+                host = authority.substr(0, colon);
+                try {
+                    const auto p = std::stoul(authority.substr(colon + 1));
+                    if (p == 0 || p > 65535) return std::nullopt;
+                    port = static_cast<uint16_t>(p);
+                } catch (...) { return std::nullopt; }
+            } else {
+                host = authority;
+            }
+        }
+        std::transform(host.begin(), host.end(), host.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        return std::make_pair(host, port);
+    };
+    auto isLoopback = [](const std::string& h) { return h == "127.0.0.1" || h == "localhost" || h == "::1"; };
+    for (const auto& b : c.bots) {
+        if (!b.enabled || b.type != "onebot" || b.reverse() || !b.relay) continue;
+        const auto hp = parseWsHostPort(b.url);
+        if (!hp) continue;
+        for (const auto& conn : c.connections) {
+            if (!conn.enabled || conn.type != "ws_server" || conn.port != hp->second) continue;
+            std::string listenHost = conn.host;
+            std::transform(listenHost.begin(), listenHost.end(), listenHost.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+            const bool sameLocal = isLoopback(hp->first)
+                || (!listenHost.empty() && listenHost != "0.0.0.0" && listenHost != "::" && listenHost == hp->first);
+            if (sameLocal)
+                throw std::runtime_error("OneBot 机器人「" + (b.name.empty() ? b.id : b.name) + "」的上游地址不能指向本机已启用的 WebSocket 服务端端口（会造成循环转发）");
+        }
+    }
     if (c.webuiEnabled && ports.count(c.webuiPort)) throw std::runtime_error("面板端口不能与 OneBot 连接或机器人的端口相同");
     if (c.webhookStandalone) {
         if (c.webhookPort == 0) throw std::runtime_error("Webhook 独立端口不能为 0");

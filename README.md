@@ -111,7 +111,7 @@ CatOfficial-beta/
     { "id": "bot1", "name": "主号", "enabled": true, "type": "official", "app_id": "", "app_secret": "",
       "mode": "websocket", "subscribe_group_member_events": false, "auto_ack_interactions": true,
       "force_verify_image_resource": false },
-    { "id": "bot2", "name": "", "enabled": true, "type": "onebot", "connection": "reverse", "host": "127.0.0.1", "port": 6800, "token": "" }
+    { "id": "bot2", "name": "", "enabled": true, "type": "onebot", "connection": "reverse", "host": "127.0.0.1", "port": 6800, "token": "", "relay": false }
   ],
   "connections": [
     { "id": "ws", "name": "正向 WebSocket", "enabled": true, "type": "ws_server", "host": "127.0.0.1", "port": 6700,
@@ -127,7 +127,7 @@ CatOfficial-beta/
 }
 ```
 
-机器人的 `name` 留空时显示机器人昵称。`force_verify_image_resource` 为 true 时，Markdown 里的图片转存失败会让整条消息发送失败（默认关闭，保持官方默认行为）。OneBot 机器人的 `connection` 为 `reverse`（默认，在 NapCat 里添加 WebSocket 客户端连 `ws://host:port/`）或 `forward`（填 `url`，CatOfficial 去连它）。连接的 `bots` 为空表示服务全部官方机器人。Webhook 入口默认挂在面板端口上，`standalone` 为 true 时单独监听 `port`。旧版的单机器人配置（`bot` + `onebot`）启动时会自动转成上面的格式。
+机器人的 `name` 留空时显示机器人昵称。`force_verify_image_resource` 为 true 时，Markdown 里的图片转存失败会让整条消息发送失败（默认关闭，保持官方默认行为）。OneBot 机器人的 `connection` 为 `reverse`（默认，在 NapCat 里添加 WebSocket 客户端连 `ws://host:port/`）或 `forward`（填 `url`，CatOfficial 去连它）；`relay` 默认为 `false`（仅用于官民绑定），设为 `true` 后作为透传中继接入下游连接（原样转发上游业务事件与下游动作/流式帧/快速操作，按连接独立转换 `array`/`string` 格式，并支持自定义回复）。连接的 `bots` 为空表示服务全部官方机器人与开启透传的 OneBot 机器人。Webhook 入口默认挂在面板端口上，`standalone` 为 true 时单独监听 `port`。旧版的单机器人配置（`bot` + `onebot`）启动时会自动转成上面的格式。
 
 数据固定放在配置文件旁的 `data` 目录：数据库 `catofficial.db`、自定义回复 `replies.json`、图片缓存 `cache/images`。聊天记录默认保留 365 天，图片缓存默认保留 7 天（官方给的图片地址会过期，面板显示缓存下来的副本），`0` 表示不删除聊天记录、不缓存图片。主人的 `bot_id` 必须填：同一个用户在不同官方机器人下的 OpenID 各不相同。
 
