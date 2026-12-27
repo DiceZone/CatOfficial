@@ -62,7 +62,7 @@ export function BindingsPage() {
     <>
       <PageHeader title={t('bindings.title')} description={t('bindings.description')}
         actions={<Button size="sm" onClick={() => setDraft({ type: 'user', target: '', qq: '' })}><Plus className="mr-2 h-4 w-4" />{t('bindings.add')}</Button>} />
-      <p className="rounded-md border bg-card px-4 py-3 text-sm leading-relaxed text-muted-foreground">{t('bindings.how')}</p>
+      <p data-skin="card" className="rounded-md border bg-card px-4 py-3 text-sm leading-relaxed text-muted-foreground">{t('bindings.how')}</p>
 
       {(bindings.data?.pending_groups.length ?? 0) > 0 && (
         <Card>

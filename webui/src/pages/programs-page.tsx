@@ -21,10 +21,12 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/com
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Progress } from '@/components/ui/progress';
 import { Switch } from '@/components/ui/switch';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { Textarea } from '@/components/ui/textarea';
+import { skinPart } from '@/skin/part';
 import { PageHeader } from '@/components/page-header';
 import { ExposedWarning } from '@/components/exposed-warning';
 import { Field, Toggle, digits } from '@/components/form';
@@ -158,6 +160,7 @@ export function ProgramsPage() {
           )}
           {programs.map((program) => (
             <button key={program.id} type="button" onClick={() => setSelectedId(program.id)}
+              {...skinPart('card', selectedId === program.id ? 'border-primary bg-primary/5' : undefined)}
               className={cn('w-full rounded-lg border bg-card p-3 text-left transition-colors hover:bg-muted/50', selectedId === program.id && 'border-primary bg-primary/5')}>
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate font-medium">{program.name}</span>
@@ -227,10 +230,10 @@ export function ProgramsPage() {
                 <Input id="program-name" value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} />
               </Field>
               <Field label={t('programs.cwd')} id="program-cwd" hint={t(fullAccess ? 'programs.cwd_hint_full' : 'programs.cwd_hint')}>
-                <div className="flex min-w-0 items-center rounded-md border border-input bg-card focus-within:ring-2 focus-within:ring-ring">
+                <div data-skin="input" className="flex min-w-0 items-center rounded-md border border-input bg-card focus-within:ring-2 focus-within:ring-ring">
                   {/* 填的是文件夹名称时，它在 data/instances 下；开放整台机器时也可以填绝对路径 */}
                   {!/^([A-Za-z]:[\\/]|\/)/.test(editing.cwd) && <span className="shrink-0 pl-3 font-mono text-xs text-muted-foreground">data/instances/</span>}
-                  <Input id="program-cwd" className="min-w-0 border-0 font-mono focus-visible:ring-0" value={editing.cwd} placeholder={t('programs.cwd_placeholder')}
+                  <Input id="program-cwd" data-skin={undefined} className="min-w-0 border-0 font-mono focus-visible:ring-0" value={editing.cwd} placeholder={t('programs.cwd_placeholder')}
                     onChange={(e) => setEditing({ ...editing, cwd: e.target.value })} />
                 </div>
               </Field>
@@ -366,7 +369,7 @@ function ProgramConsole({ programId, running }: { programId: string; running: bo
   }, [programId]);
 
   return (
-    <div className="rounded-lg border border-slate-300 bg-slate-100 p-3 dark:border-slate-900 dark:bg-slate-800">
+    <div className="rounded-lg border border-slate-300 bg-slate-100 p-3 dark:border-slate-900 dark:bg-slate-800 [html:has(#dn-skin:not(:empty))_&]:dark:bg-muted">
       <div ref={holder} className="min-h-[320px] w-full overflow-hidden rounded-md bg-[#0f0f12] p-2" />
       {programId && !running && <p className="mt-2 text-xs text-muted-foreground">{t('programs.console_hint')}</p>}
     </div>
@@ -441,9 +444,7 @@ function ImportDialog({ program, onClose, onDone }: { program: Program; onClose:
         {progress !== null && (
           <div className="space-y-1">
             <div className="flex justify-between text-xs text-muted-foreground"><span>{importing}</span><span>{progress}%</span></div>
-            <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
-              <div className="h-2 rounded-full bg-primary transition-all" style={{ width: `${progress}%` }} />
-            </div>
+            <Progress value={progress} />
           </div>
         )}
         <DialogFooter>

@@ -1,0 +1,791 @@
+{
+  "format": 1,
+  "id": "tactical",
+  "name": {
+    "zh-Hans": "战术",
+    "zh-Hant": "戰術",
+    "en": "Tactical",
+    "ja": "タクティカル"
+  },
+  "description": {
+    "zh-Hans": "炭黑与浅灰的直角面板，青蓝标记、十字底纹与角框，登录页与载入画面随之变化。",
+    "zh-Hant": "炭黑與淺灰的直角面板，青藍標記、十字底紋與角框，登入頁與載入畫面隨之變化。",
+    "en": "Square panels in charcoal and light grey, with cyan markers, a cross pattern and corner brackets. Includes the sign-in and loading screens.",
+    "ja": "チャコールと淡いグレーの直角パネルに、シアンのマーカー、十字の模様とコーナーフレーム。ログイン画面と読み込み画面も変わります。"
+  },
+  "version": "1.0.0",
+  "author": "Dice!Next",
+  "colors": {
+    "light": {
+      "background": "#DFE1E4",
+      "foreground": "#23262B",
+      "card": "#F6F7F8",
+      "cardForeground": "#23262B",
+      "popover": "#FFFFFF",
+      "popoverForeground": "#23262B",
+      "primary": "#33D1FF",
+      "primaryForeground": "#0C1013",
+      "primaryText": "#006797",
+      "secondary": "#D3D6DA",
+      "secondaryForeground": "#23262B",
+      "muted": "#E8EAEC",
+      "mutedForeground": "#555B64",
+      "accent": "#D9DCE0",
+      "accentForeground": "#23262B",
+      "destructive": "#B3261E",
+      "destructiveForeground": "#FFFFFF",
+      "border": "#C2C6CC",
+      "input": "#9AA0A8",
+      "ring": "#0075AB",
+      "sidebar": "#ECEEF0",
+      "success": "#2E8B57",
+      "warning": "#C77700",
+      "info": "#5A62C9",
+      "loadLow": "#1FB4E0",
+      "loadMedium": "#E07B00",
+      "loadHigh": "#C9302A",
+      "chart1": "#0092C2",
+      "chart2": "#3A3F46",
+      "chart3": "#E07B00"
+    },
+    "dark": {
+      "background": "#121417",
+      "foreground": "#E9ECEF",
+      "card": "#1C2024",
+      "cardForeground": "#E9ECEF",
+      "popover": "#23282D",
+      "popoverForeground": "#E9ECEF",
+      "primary": "#33D1FF",
+      "primaryForeground": "#0C1013",
+      "primaryText": "#4CC4F5",
+      "secondary": "#30363C",
+      "secondaryForeground": "#E9ECEF",
+      "muted": "#272C31",
+      "mutedForeground": "#9BA3AB",
+      "accent": "#333A41",
+      "accentForeground": "#E9ECEF",
+      "destructive": "#B3261E",
+      "destructiveForeground": "#FFFFFF",
+      "border": "#363D44",
+      "input": "#535C65",
+      "ring": "#27B5F0",
+      "sidebar": "#171A1E",
+      "success": "#46C586",
+      "warning": "#F0A030",
+      "info": "#A3A8FF",
+      "loadLow": "#33D1FF",
+      "loadMedium": "#FFA23A",
+      "loadHigh": "#F0503F",
+      "chart1": "#33D1FF",
+      "chart2": "#BFC6CD",
+      "chart3": "#FFA23A"
+    }
+  },
+  "parts": {
+    "page": {
+      "texture": {
+        "kind": "cross",
+        "color": {
+          "light": "$foreground/14",
+          "dark": "$foreground/11"
+        },
+        "size": 40
+      },
+      "marks": [
+        {
+          "kind": "corner",
+          "at": "br",
+          "size": 32,
+          "color": "$foreground/12"
+        },
+        {
+          "kind": "text",
+          "text": "CATOFFICIAL // TERMINAL",
+          "at": "br",
+          "size": 9,
+          "spacing": 0.35,
+          "color": "$foreground/35",
+          "x": 44,
+          "y": 12
+        }
+      ]
+    },
+    "login": {
+      "fill": "$background",
+      "texture": {
+        "kind": "cross",
+        "color": {
+          "light": "$foreground/18",
+          "dark": "$foreground/15"
+        },
+        "size": 40
+      },
+      "place": "right",
+      "marks": [
+        {
+          "kind": "bracket",
+          "at": "tl",
+          "size": 48,
+          "width": 3,
+          "inset": 24,
+          "color": "$foreground/70"
+        },
+        {
+          "kind": "bracket",
+          "at": "br",
+          "size": 48,
+          "width": 3,
+          "inset": 24,
+          "color": "$foreground/70"
+        },
+        {
+          "kind": "text",
+          "text": "{page}",
+          "at": "bl",
+          "size": 150,
+          "outline": 1.5,
+          "color": "$foreground/45",
+          "x": 56,
+          "y": 64
+        },
+        {
+          "kind": "text",
+          "text": "CATOFFICIAL // TERMINAL",
+          "at": "tl",
+          "size": 11,
+          "spacing": 0.35,
+          "color": "$foreground/60",
+          "x": 60,
+          "y": 56
+        },
+        {
+          "kind": "bar",
+          "side": "left",
+          "align": "center",
+          "size": 4,
+          "length": 22,
+          "color": "$primary"
+        }
+      ],
+      "effects": [
+        {
+          "kind": "drift",
+          "to": "tl",
+          "speed": 8
+        }
+      ]
+    },
+    "scrollbar": {
+      "fill": "$foreground/70",
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "states": {
+        "hover": {
+          "fill": "$primary"
+        }
+      }
+    },
+    "loading": {
+      "text": "$foreground",
+      "spinner": "bracket",
+      "label": {
+        "text": "LOADING",
+        "face": "line",
+        "size": 9,
+        "spacing": 0.32
+      }
+    },
+    "sidebar": {
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "right",
+          "align": "start",
+          "size": 3,
+          "length": 18,
+          "color": "$primary"
+        }
+      ]
+    },
+    "topbar": {
+      "states": {
+        "scrolled": {
+          "fill": {
+            "light": "$card/58",
+            "dark": "$card/52"
+          },
+          "blur": 12
+        }
+      }
+    },
+    "nav.item": {
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "states": {
+        "hover": {
+          "fill": "$foreground/8",
+          "text": "$foreground",
+          "marks": [
+            {
+              "kind": "bar",
+              "side": "left",
+              "size": 2,
+              "color": "$foreground/50"
+            }
+          ]
+        },
+        "selected": {
+          "fill": {
+            "from": {
+              "light": "#2A2E34",
+              "dark": "#E9ECEF"
+            },
+            "to": {
+              "light": "#444A52",
+              "dark": "#C9CFD5"
+            },
+            "angle": 90
+          },
+          "text": {
+            "light": "#FFFFFF",
+            "dark": "#14181B"
+          },
+          "marks": [
+            {
+              "kind": "bar",
+              "side": "left",
+              "size": 4,
+              "color": "$primary"
+            },
+            {
+              "kind": "corner",
+              "at": "br",
+              "size": 9,
+              "color": "$primary"
+            }
+          ],
+          "font": {
+            "weight": 600
+          }
+        }
+      }
+    },
+    "page.header": {
+      "marks": [
+        {
+          "kind": "index",
+          "at": "tr",
+          "size": 74,
+          "color": "$primary",
+          "ink": "$foreground",
+          "label": "CATOFFICIAL"
+        }
+      ]
+    },
+    "page.title": {
+      "font": {
+        "weight": 700,
+        "spacing": 0.02
+      },
+      "pad": [
+        0,
+        0,
+        0,
+        14
+      ],
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "left",
+          "align": "start",
+          "size": 4,
+          "length": 46,
+          "color": "$primary"
+        },
+        {
+          "kind": "bar",
+          "side": "left",
+          "align": "end",
+          "size": 4,
+          "length": 46,
+          "color": "$foreground"
+        }
+      ]
+    },
+    "section.title": {
+      "font": {
+        "weight": 700,
+        "spacing": 0.02
+      }
+    },
+    "card": {
+      "border": {
+        "color": "$border",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": {
+        "color": {
+          "light": "#23262B1F",
+          "dark": "#00000059"
+        },
+        "x": 0,
+        "y": 2,
+        "blur": 6
+      },
+      "marks": [
+        {
+          "kind": "bracket",
+          "at": "tl",
+          "size": 12,
+          "width": 2,
+          "color": "$foreground/75"
+        },
+        {
+          "kind": "bracket",
+          "at": "br",
+          "size": 12,
+          "width": 2,
+          "color": "$foreground/75"
+        },
+        {
+          "kind": "bar",
+          "side": "top",
+          "align": "end",
+          "size": 3,
+          "length": 9,
+          "color": "$primary"
+        }
+      ]
+    },
+    "row": {
+      "states": {
+        "hover": {
+          "fill": "$foreground/6",
+          "marks": [
+            {
+              "kind": "bar",
+              "side": "left",
+              "size": 2,
+              "color": "$primary"
+            }
+          ]
+        },
+        "pressed": {
+          "fill": "$foreground/12"
+        }
+      }
+    },
+    "button": {
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "font": {
+        "weight": 600
+      },
+      "shadow": null
+    },
+    "button.primary": {
+      "fill": "$primary",
+      "text": "$primaryForeground",
+      "marks": [
+        {
+          "kind": "corner",
+          "at": "br",
+          "size": 8,
+          "color": "#0C101399"
+        }
+      ],
+      "states": {
+        "hover": {
+          "fill": "#7BE1FF"
+        },
+        "pressed": {
+          "fill": "#1FB4E0"
+        }
+      }
+    },
+    "button.secondary": {
+      "fill": {
+        "light": "#33383F",
+        "dark": "#3A4148"
+      },
+      "text": "#FFFFFF",
+      "states": {
+        "hover": {
+          "fill": {
+            "light": "#4A515A",
+            "dark": "#4B545D"
+          }
+        },
+        "pressed": {
+          "fill": {
+            "light": "#23262B",
+            "dark": "#2A3036"
+          }
+        }
+      }
+    },
+    "button.outline": {
+      "fill": "$card",
+      "text": "$foreground",
+      "border": {
+        "color": "$foreground/45",
+        "width": 1
+      },
+      "states": {
+        "hover": {
+          "border": {
+            "color": "$primary",
+            "width": 1
+          },
+          "text": "$primaryText",
+          "marks": [
+            {
+              "kind": "bracket",
+              "at": "tl",
+              "size": 7,
+              "width": 2,
+              "color": "$primary"
+            },
+            {
+              "kind": "bracket",
+              "at": "br",
+              "size": 7,
+              "width": 2,
+              "color": "$primary"
+            }
+          ]
+        },
+        "pressed": {
+          "fill": "$primary/20"
+        }
+      }
+    },
+    "button.ghost": {
+      "states": {
+        "hover": {
+          "fill": "$foreground/10"
+        },
+        "pressed": {
+          "fill": "$foreground/18"
+        }
+      }
+    },
+    "button.destructive": {
+      "fill": "$destructive",
+      "text": "$destructiveForeground",
+      "marks": [
+        {
+          "kind": "corner",
+          "at": "br",
+          "size": 8,
+          "color": "#FFFFFF80"
+        }
+      ],
+      "states": {
+        "hover": {
+          "fill": "#951E17"
+        },
+        "pressed": {
+          "fill": "#7A1711"
+        }
+      }
+    },
+    "input": {
+      "fill": {
+        "light": "#FFFFFF",
+        "dark": "#121417"
+      },
+      "border": {
+        "color": "$input",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": null,
+      "states": {
+        "hover": {
+          "border": {
+            "color": "$foreground/60",
+            "width": 1
+          }
+        },
+        "focus": {
+          "border": {
+            "color": "$primary",
+            "width": 1
+          },
+          "marks": [
+            {
+              "kind": "bar",
+              "side": "left",
+              "size": 3,
+              "color": "$primary"
+            }
+          ]
+        }
+      }
+    },
+    "switch": {
+      "fill": {
+        "light": "#A3A9B1",
+        "dark": "#4A525A"
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "states": {
+        "selected": {
+          "fill": "$primary"
+        }
+      }
+    },
+    "switch.thumb": {
+      "fill": "#FFFFFF",
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": null
+    },
+    "checkbox": {
+      "fill": "$card",
+      "border": {
+        "color": "$foreground/70",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": null,
+      "states": {
+        "selected": {
+          "fill": "$primary",
+          "text": "$primaryForeground",
+          "border": {
+            "color": "$primary",
+            "width": 1
+          }
+        }
+      }
+    },
+    "tabs": {
+      "fill": "$secondary",
+      "shape": {
+        "style": "round",
+        "size": 0
+      }
+    },
+    "tabs.item": {
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": null,
+      "font": {
+        "weight": 600
+      },
+      "states": {
+        "hover": {
+          "fill": "$foreground/8"
+        },
+        "selected": {
+          "fill": {
+            "light": "#2A2E34",
+            "dark": "#E9ECEF"
+          },
+          "text": {
+            "light": "#FFFFFF",
+            "dark": "#14181B"
+          },
+          "marks": [
+            {
+              "kind": "bar",
+              "side": "bottom",
+              "size": 3,
+              "color": "$primary"
+            }
+          ]
+        }
+      }
+    },
+    "badge": {
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "font": {
+        "weight": 600
+      }
+    },
+    "badge.neutral": {
+      "fill": "$secondary",
+      "text": "$secondaryForeground"
+    },
+    "badge.primary": {
+      "fill": "$primary",
+      "text": "$primaryForeground"
+    },
+    "dialog": {
+      "fill": "$card",
+      "border": {
+        "color": "$foreground/35",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "marks": [
+        {
+          "kind": "bracket",
+          "at": "tl",
+          "size": 20,
+          "width": 3,
+          "color": "$primary"
+        },
+        {
+          "kind": "bracket",
+          "at": "tr",
+          "size": 20,
+          "width": 3,
+          "color": "$foreground/60"
+        },
+        {
+          "kind": "bracket",
+          "at": "br",
+          "size": 20,
+          "width": 3,
+          "color": "$primary"
+        },
+        {
+          "kind": "bracket",
+          "at": "bl",
+          "size": 20,
+          "width": 3,
+          "color": "$foreground/60"
+        }
+      ]
+    },
+    "menu": {
+      "border": {
+        "color": "$foreground/35",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": {
+        "color": "#00000040",
+        "x": 0,
+        "y": 4,
+        "blur": 12
+      },
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "left",
+          "size": 2,
+          "color": "$primary"
+        }
+      ]
+    },
+    "menu.item": {
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "states": {
+        "hover": {
+          "fill": {
+            "light": "#2A2E34",
+            "dark": "#E9ECEF"
+          },
+          "text": {
+            "light": "#FFFFFF",
+            "dark": "#14181B"
+          }
+        }
+      }
+    },
+    "tooltip": {
+      "fill": "#1C2024",
+      "text": "#FFFFFF",
+      "border": {
+        "color": "$primary",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      }
+    },
+    "toast": {
+      "border": {
+        "color": "$foreground/35",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "left",
+          "size": 4,
+          "color": "$primary"
+        }
+      ]
+    },
+    "progress": {
+      "fill": "$foreground/15",
+      "thickness": 4,
+      "shape": {
+        "style": "round",
+        "size": 0
+      }
+    },
+    "progress.bar": {
+      "fill": "$primary",
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "motion": {
+        "kind": "tip"
+      }
+    },
+    "table.header": {
+      "fill": {
+        "light": "#33383F",
+        "dark": "#2C3238"
+      },
+      "text": "#F2F4F6",
+      "font": {
+        "weight": 600
+      }
+    },
+    "table.row": {
+      "states": {
+        "hover": {
+          "fill": "$primary/12"
+        }
+      }
+    }
+  }
+}

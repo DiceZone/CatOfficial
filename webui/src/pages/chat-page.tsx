@@ -545,7 +545,7 @@ export function ChatPage() {
   const count = group ? (peer?.member_count || current?.member_count || 0) : 0;
 
   return (
-    <div className="flex h-[calc(100dvh-7.5rem)] min-h-[34rem] overflow-hidden rounded-lg border bg-card sm:h-[calc(100dvh-9rem)] xl:h-[calc(100dvh-10.5rem)]">
+    <div data-skin="card" className="flex h-[calc(100dvh-7.5rem)] min-h-[34rem] overflow-hidden rounded-lg border bg-card sm:h-[calc(100dvh-9rem)] xl:h-[calc(100dvh-10.5rem)]">
       {node}
       {/* 最左一栏：机器人头像与筛选 */}
       <nav aria-label={t('chat.title')} className="flex w-16 shrink-0 flex-col items-center gap-3 border-r bg-muted/30 py-4">

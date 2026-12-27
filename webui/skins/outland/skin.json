@@ -1,0 +1,709 @@
+{
+  "format": 1,
+  "id": "outland",
+  "name": {
+    "zh-Hans": "旷野",
+    "zh-Hant": "曠野",
+    "en": "Outland",
+    "ja": "アウトランド"
+  },
+  "description": {
+    "zh-Hans": "纯白或近黑的底色、扁平灰色块、粗黄色边条与深色胶囊选项卡。",
+    "zh-Hant": "純白或近黑的底色、扁平灰色塊、粗黃色邊條與深色膠囊頁籤。",
+    "en": "Pure white or near-black pages with flat gray blocks, thick yellow edges and dark capsule tabs.",
+    "ja": "純白または黒に近い背景に、平らなグレーの面、太い黄色の縁と濃色のカプセル型タブ。"
+  },
+  "version": "1.0.0",
+  "author": "Dice!Next",
+  "colors": {
+    "light": {
+      "background": "#FFFFFF",
+      "foreground": "#111111",
+      "card": "#F3F3F3",
+      "cardForeground": "#111111",
+      "popover": "#FFFFFF",
+      "popoverForeground": "#111111",
+      "primary": "#FFF500",
+      "primaryForeground": "#111111",
+      "primaryText": "#5E5900",
+      "secondary": "#DEDEDE",
+      "secondaryForeground": "#111111",
+      "muted": "#E9E9E9",
+      "mutedForeground": "#5F5F5F",
+      "accent": "#E4E4E4",
+      "accentForeground": "#111111",
+      "destructive": "#C8281E",
+      "destructiveForeground": "#FFFFFF",
+      "border": "#DADADA",
+      "input": "#B4B4B4",
+      "ring": "#111111",
+      "sidebar": "#FFFFFF",
+      "success": "#12875A",
+      "warning": "#C77700",
+      "info": "#2374C9",
+      "loadLow": "#F2E500",
+      "loadMedium": "#F07800",
+      "loadHigh": "#D9291C",
+      "chart1": "#D9CA00",
+      "chart2": "#111111",
+      "chart3": "#F07800"
+    },
+    "dark": {
+      "background": "#171717",
+      "foreground": "#F5F5F5",
+      "card": "#212121",
+      "cardForeground": "#F5F5F5",
+      "popover": "#272727",
+      "popoverForeground": "#F5F5F5",
+      "primary": "#FFF500",
+      "primaryForeground": "#111111",
+      "primaryText": "#FFF500",
+      "secondary": "#363636",
+      "secondaryForeground": "#F5F5F5",
+      "muted": "#2C2C2C",
+      "mutedForeground": "#A3A3A3",
+      "accent": "#343434",
+      "accentForeground": "#F5F5F5",
+      "destructive": "#C8281E",
+      "destructiveForeground": "#FFFFFF",
+      "border": "#363636",
+      "input": "#5A5A5A",
+      "ring": "#FFF500",
+      "sidebar": "#111111",
+      "success": "#2BE6A8",
+      "warning": "#FFB020",
+      "info": "#5AB0FF",
+      "loadLow": "#FFF500",
+      "loadMedium": "#FF9A2E",
+      "loadHigh": "#F0402F",
+      "chart1": "#FFF500",
+      "chart2": "#C9C9C9",
+      "chart3": "#FF9A2E"
+    }
+  },
+  "parts": {
+    "page": {
+      "texture": {
+        "kind": "contour",
+        "color": {
+          "light": "$foreground/5",
+          "dark": "$foreground/6"
+        },
+        "size": 1100
+      },
+      "effects": [
+        {
+          "kind": "drift",
+          "to": "left",
+          "speed": 5
+        }
+      ]
+    },
+    "login": {
+      "fill": "$background",
+      "texture": {
+        "kind": "contour",
+        "color": {
+          "light": "$foreground/8",
+          "dark": "$foreground/8"
+        },
+        "size": 1200
+      },
+      "place": "right",
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "left",
+          "align": "start",
+          "size": 12,
+          "length": 73,
+          "color": "$primary"
+        },
+        {
+          "kind": "text",
+          "text": "{page}",
+          "at": "tl",
+          "size": 132,
+          "color": "$foreground",
+          "x": 56,
+          "y": 40
+        },
+        {
+          "kind": "text",
+          "text": "CATOFFICIAL",
+          "at": "bl",
+          "size": 26,
+          "color": "$foreground",
+          "x": 56,
+          "y": 64
+        },
+        {
+          "kind": "text",
+          "text": "OFFICIAL BOT / ONEBOT 11",
+          "face": "mono",
+          "at": "bl",
+          "size": 10,
+          "spacing": 0.2,
+          "color": "$foreground/60",
+          "x": 56,
+          "y": 40
+        }
+      ],
+      "effects": [
+        {
+          "kind": "drift",
+          "to": "left",
+          "speed": 8
+        }
+      ]
+    },
+    "login.card": {
+      "fill": {
+        "light": "#F3F3F3E6",
+        "dark": "#212121E6"
+      },
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "right",
+          "size": 12,
+          "color": "$primary"
+        }
+      ]
+    },
+    "scrollbar": {
+      "fill": "$primary",
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "states": {
+        "hover": {
+          "fill": {
+            "light": "#D6CD00",
+            "dark": "#FFFA85"
+          }
+        }
+      }
+    },
+    "loading": {
+      "text": "$foreground",
+      "spinner": "bar",
+      "label": {
+        "text": "LOADING",
+        "face": "line",
+        "size": 10,
+        "spacing": 0.3
+      }
+    },
+    "topbar": {
+      "fill": "$background",
+      "states": {
+        "scrolled": {
+          "fill": {
+            "light": "$background/58",
+            "dark": "$background/52"
+          },
+          "blur": 12
+        }
+      }
+    },
+    "nav.item": {
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "states": {
+        "hover": {
+          "fill": "$foreground/6",
+          "text": "$foreground"
+        },
+        "selected": {
+          "fill": {
+            "light": "#E6E6E6",
+            "dark": "#2C2C2C"
+          },
+          "text": "$foreground",
+          "marks": [
+            {
+              "kind": "bar",
+              "side": "left",
+              "size": 6,
+              "color": {
+                "light": "#111111",
+                "dark": "$primary"
+              }
+            }
+          ],
+          "font": {
+            "weight": 700
+          }
+        }
+      }
+    },
+    "page.header": {
+      "marks": [
+        {
+          "kind": "text",
+          "text": "{page}",
+          "at": "tr",
+          "size": 62,
+          "color": {
+            "light": "$foreground/11",
+            "dark": "$foreground/12"
+          }
+        }
+      ]
+    },
+    "page.title": {
+      "font": {
+        "weight": 800,
+        "spacing": 0.01
+      },
+      "pad": [
+        0,
+        0,
+        0,
+        18
+      ],
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "left",
+          "align": "start",
+          "size": 5,
+          "length": 30,
+          "color": "#EC1E9B"
+        },
+        {
+          "kind": "bar",
+          "side": "left",
+          "align": "start",
+          "size": 5,
+          "length": 55,
+          "color": "#24DDA0"
+        },
+        {
+          "kind": "bar",
+          "side": "left",
+          "align": "start",
+          "size": 5,
+          "length": 100,
+          "color": "$primary"
+        }
+      ]
+    },
+    "section.title": {
+      "font": {
+        "weight": 700,
+        "spacing": 0.01
+      }
+    },
+    "card": {
+      "border": null,
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": null,
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "left",
+          "align": "start",
+          "size": 4,
+          "length": 14,
+          "color": {
+            "light": "#111111",
+            "dark": "$primary"
+          }
+        }
+      ]
+    },
+    "row": {
+      "states": {
+        "hover": {
+          "fill": "$foreground/5"
+        },
+        "pressed": {
+          "fill": "$foreground/10"
+        }
+      }
+    },
+    "button": {
+      "shape": {
+        "style": "round",
+        "size": 2
+      },
+      "font": {
+        "weight": 700
+      },
+      "shadow": null
+    },
+    "button.primary": {
+      "fill": "$primary",
+      "text": "$primaryForeground",
+      "motion": {
+        "kind": "wipe"
+      },
+      "states": {
+        "hover": {
+          "fill": {
+            "light": "#111111",
+            "dark": "#F5F5F5"
+          },
+          "text": {
+            "light": "#FFFFFF",
+            "dark": "#111111"
+          }
+        },
+        "pressed": {
+          "fill": "#D9D000",
+          "text": "#111111"
+        }
+      }
+    },
+    "button.secondary": {
+      "fill": "$secondary",
+      "text": "$secondaryForeground",
+      "states": {
+        "hover": {
+          "fill": {
+            "light": "#CCCCCC",
+            "dark": "#454545"
+          }
+        },
+        "pressed": {
+          "fill": {
+            "light": "#BDBDBD",
+            "dark": "#525252"
+          }
+        }
+      }
+    },
+    "button.outline": {
+      "fill": {
+        "light": "#FFFFFF",
+        "dark": "#2A2A2A"
+      },
+      "text": "$foreground",
+      "motion": {
+        "kind": "wipe"
+      },
+      "border": {
+        "color": "$foreground/28",
+        "width": 1
+      },
+      "states": {
+        "hover": {
+          "fill": {
+            "light": "#111111",
+            "dark": "#F5F5F5"
+          },
+          "text": {
+            "light": "#FFFFFF",
+            "dark": "#111111"
+          },
+          "border": {
+            "color": {
+              "light": "#111111",
+              "dark": "#F5F5F5"
+            },
+            "width": 1
+          }
+        },
+        "pressed": {
+          "fill": "$primary",
+          "text": "$primaryForeground",
+          "border": {
+            "color": "$primary",
+            "width": 1
+          }
+        }
+      }
+    },
+    "button.ghost": {
+      "states": {
+        "hover": {
+          "fill": "$foreground/9"
+        },
+        "pressed": {
+          "fill": "$foreground/16"
+        }
+      }
+    },
+    "button.destructive": {
+      "fill": "$destructive",
+      "text": "$destructiveForeground",
+      "states": {
+        "hover": {
+          "fill": "#A81F17"
+        },
+        "pressed": {
+          "fill": "#8E1912"
+        }
+      }
+    },
+    "input": {
+      "fill": {
+        "light": "#FFFFFF",
+        "dark": "#151515"
+      },
+      "border": {
+        "color": "$input",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": null,
+      "states": {
+        "hover": {
+          "border": {
+            "color": "$foreground/60",
+            "width": 1
+          }
+        },
+        "focus": {
+          "border": {
+            "color": "$ring",
+            "width": 1
+          },
+          "marks": [
+            {
+              "kind": "bar",
+              "side": "left",
+              "size": 4,
+              "color": "$primary"
+            }
+          ]
+        }
+      }
+    },
+    "switch": {
+      "fill": {
+        "light": "#B0B0B0",
+        "dark": "#4A4A4A"
+      },
+      "shape": {
+        "style": "pill"
+      },
+      "states": {
+        "selected": {
+          "fill": {
+            "light": "#111111",
+            "dark": "$primary"
+          }
+        }
+      }
+    },
+    "switch.thumb": {
+      "fill": "#FFFFFF",
+      "shape": {
+        "style": "pill"
+      },
+      "shadow": null,
+      "states": {
+        "selected": {
+          "fill": {
+            "light": "$primary",
+            "dark": "#111111"
+          }
+        }
+      }
+    },
+    "checkbox": {
+      "fill": {
+        "light": "#FFFFFF",
+        "dark": "#151515"
+      },
+      "border": {
+        "color": "$foreground/60",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": null,
+      "states": {
+        "selected": {
+          "fill": "$primary",
+          "text": "$primaryForeground",
+          "border": {
+            "color": {
+              "light": "#111111",
+              "dark": "$primary"
+            },
+            "width": 1
+          }
+        }
+      }
+    },
+    "tabs": {
+      "fill": {
+        "light": "#2B2B2B",
+        "dark": "#0D0D0D"
+      },
+      "text": "#C9C9C9",
+      "shape": {
+        "style": "pill"
+      }
+    },
+    "tabs.item": {
+      "text": "#C9C9C9",
+      "shape": {
+        "style": "pill"
+      },
+      "shadow": null,
+      "font": {
+        "weight": 600
+      },
+      "states": {
+        "hover": {
+          "text": "#FFFFFF"
+        },
+        "selected": {
+          "fill": "#FFFFFF",
+          "text": "#111111",
+          "font": {
+            "weight": 700
+          }
+        }
+      }
+    },
+    "badge": {
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "font": {
+        "weight": 600
+      }
+    },
+    "badge.neutral": {
+      "fill": "$secondary",
+      "text": "$secondaryForeground"
+    },
+    "badge.primary": {
+      "fill": "$primary",
+      "text": "$primaryForeground"
+    },
+    "dialog": {
+      "fill": {
+        "light": "#FFFFFF",
+        "dark": "$card"
+      },
+      "border": null,
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": {
+        "color": "#00000059",
+        "x": 0,
+        "y": 12,
+        "blur": 40
+      },
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "left",
+          "size": 8,
+          "color": "$primary"
+        }
+      ]
+    },
+    "menu": {
+      "border": {
+        "color": "$border",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": {
+        "color": "#0000002E",
+        "x": 0,
+        "y": 6,
+        "blur": 18
+      }
+    },
+    "menu.item": {
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "states": {
+        "hover": {
+          "fill": "$primary",
+          "text": "#111111"
+        }
+      }
+    },
+    "tooltip": {
+      "fill": "#2B2B2B",
+      "text": "#FFFFFF",
+      "border": null,
+      "shape": {
+        "style": "round",
+        "size": 0
+      }
+    },
+    "toast": {
+      "border": {
+        "color": "$border",
+        "width": 1
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "left",
+          "size": 6,
+          "color": "$primary"
+        }
+      ]
+    },
+    "progress": {
+      "fill": "$foreground/14",
+      "thickness": 6,
+      "shape": {
+        "style": "round",
+        "size": 0
+      }
+    },
+    "progress.bar": {
+      "fill": "$primary",
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "motion": {
+        "kind": "tip"
+      }
+    },
+    "table.header": {
+      "fill": {
+        "light": "#E3E3E3",
+        "dark": "#2E2E2E"
+      },
+      "text": "$foreground",
+      "font": {
+        "weight": 700
+      }
+    },
+    "table.row": {
+      "states": {
+        "hover": {
+          "fill": "$foreground/6"
+        }
+      }
+    }
+  }
+}

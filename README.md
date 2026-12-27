@@ -77,11 +77,13 @@ CatOfficial-beta/
 | 文件管理 | 浏览、上传、下载、在线编辑、图片预览、压缩解压（可选 GBK 文件名）、剪切复制粘贴；回收站与操作记录，见下文 |
 | 网页终端 | 在这台机器上打开命令行，可同时开多个，关掉网页也不中断 |
 | 程序托管 | 托管别的程序（另一个骰子、NapCat、脚本……）：启停、看控制台、输入指令、随 CatOfficial 启动、退出后自动重启 |
-| 设置 | 主人、邮件（SMTP）与运行异常通知、绑定指令、Webhook 入口、面板端口与密码、Windows 托盘、聊天记录与图片缓存的保留天数 |
+| 设置 | 主人、邮件（SMTP）与运行异常通知、绑定指令、Webhook 入口、面板端口与密码、Windows 托盘、聊天记录与图片缓存的保留天数、界面皮肤 |
 
 - 机器人、连接与设置的修改写入配置文件并立即生效，不用重启。只有面板自身的地址与官方 Webhook 入口改了要重启，面板顶部会提示，点一下即可；重启后登录状态保留。
 - 面板与 OneBot 使用不同端口。默认只监听本机；改成 `0.0.0.0` 时其他机器也能访问，请使用足够强的密码。同一 IP 连续输错 5 次密码会被暂停 5 分钟。
+- 界面皮肤在「设置」里选用，也可以导入、导出 zip 皮肤包，只影响当前浏览器。格式与 Dice!Next 相同，两边的皮肤包可以互相导入；制作皮肤请使用 Dice!Next WebUI 的皮肤编辑器，内容见[皮肤规范](https://github.com/DiceZone/Dice-Next-WebUI/blob/main/skins/SPEC.md)。皮肤使面板无法操作时，在网址末尾加上 `?skin=off` 打开，会恢复默认外观
 - 前端文件放在程序旁的 `web` 目录（`webui.root` 可改）。从源码构建：`cd webui && npm install && npm run build`，再把 `webui/dist` 复制为 `web`。
+- 皮肤的代码与内置皮肤在 [Dice-Next-WebUI](https://github.com/DiceZone/Dice-Next-WebUI) 维护，这里是副本：请勿直接修改，更新时运行 `npm run skin:sync -- <Dice-Next-WebUI 的路径>`。`npm run build` 会检查副本是否被改动
 
 ## OneBot 连接
 

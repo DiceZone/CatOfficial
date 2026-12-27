@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { LoadingMark } from '@/components/ui/loading-mark';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatDateTime, useToast } from '@/lib/bdc-compat';
 import { useStyledDialog } from '@/components/styled-dialog';
@@ -153,7 +154,7 @@ export function FileTrashDialog({ open, onOpenChange, call, onChanged }: {
               {entries === null ? (
                 <TableRow>
                   <TableCell colSpan={6} className="py-8 text-center text-muted-foreground">
-                    <Loader2 className="mx-auto h-5 w-5 animate-spin" />
+                    <LoadingMark><Loader2 className="mx-auto h-5 w-5 animate-spin" /></LoadingMark>
                   </TableCell>
                 </TableRow>
               ) : entries.length === 0 ? (

@@ -52,14 +52,14 @@ export const PaginationBar: React.FC<PaginationBarProps> = ({ total, page, pageS
   );
   const pageControls = (
       <div className="flex min-w-0 items-center gap-1 overflow-x-auto" data-pagination-pages>
-        <Button aria-label={t('pagination.previous')} variant="outline" size="icon" className="h-8 w-8 shrink-0" disabled={disabled || page <= 1} onClick={() => onPageChange(page - 1)}><ChevronLeft className="h-4 w-4" /></Button>
+        <Button aria-label={t('pagination.previous')} variant="outline" step size="icon" className="h-8 w-8 shrink-0" disabled={disabled || page <= 1} onClick={() => onPageChange(page - 1)}><ChevronLeft className="h-4 w-4" /></Button>
         {pageNumbers.map((n, i, arr) => (
           <React.Fragment key={n}>
             {i > 0 && arr[i - 1] !== n - 1 && <span key={'e' + n} className="text-xs text-muted-foreground px-1">…</span>}
             <Button aria-current={page === n ? 'page' : undefined} disabled={disabled} key={n} variant={page === n ? 'default' : 'outline'} size="icon" className="h-8 min-w-8 w-auto shrink-0 px-2 text-xs tabular-nums" onClick={() => onPageChange(n)}>{n}</Button>
           </React.Fragment>
         ))}
-        <Button aria-label={t('pagination.next')} variant="outline" size="icon" className="h-8 w-8 shrink-0" disabled={disabled || page >= totalPages} onClick={() => onPageChange(page + 1)}><ChevronRight className="h-4 w-4" /></Button>
+        <Button aria-label={t('pagination.next')} variant="outline" step size="icon" className="h-8 w-8 shrink-0" disabled={disabled || page >= totalPages} onClick={() => onPageChange(page + 1)}><ChevronRight className="h-4 w-4" /></Button>
       </div>
   );
   const jumpInput = (

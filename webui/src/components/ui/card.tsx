@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { cn } from '@/lib/utils';
+import { skinPart } from '@/skin/part';
 
 const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
@@ -9,6 +10,7 @@ const Card = React.forwardRef<HTMLDivElement, React.HTMLAttributes<HTMLDivElemen
         'v2-card min-w-0 rounded-xl border bg-card text-card-foreground',
         className
       )}
+      {...skinPart('card', className)}
       {...props}
     />
   )
@@ -31,6 +33,7 @@ const CardTitle = React.forwardRef<HTMLParagraphElement, React.HTMLAttributes<HT
     <h3
       ref={ref}
       className={cn('text-base font-semibold leading-snug tracking-tight', className)}
+      {...skinPart('section.title', className)}
       {...props}
     />
   )

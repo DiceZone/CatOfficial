@@ -1,0 +1,853 @@
+{
+  "format": 1,
+  "id": "street",
+  "name": {
+    "zh-Hans": "潮酷",
+    "zh-Hant": "潮酷",
+    "en": "Edgy",
+    "ja": "スタイリッシュ"
+  },
+  "description": {
+    "zh-Hans": "黑色网纹面板，特大斜排字与图形在背景里缓慢移动。选中项在亮黄与青柠绿之间同步变色，主按钮带流动的英文，切换页面时有色块扫过。仅提供深色。",
+    "zh-Hant": "黑色網紋面板，特大斜排字與圖形在背景裡緩慢移動。選取項在亮黃與萊姆綠之間同步變色，主按鈕帶流動的英文，切換頁面時有色塊掃過。僅提供深色。",
+    "en": "Black mesh panels over oversized diagonal type and shapes. Selections pulse from yellow to lime, words run behind primary buttons, and color blocks sweep between pages. Dark only.",
+    "ja": "黒いメッシュのパネルの背後を特大の斜め文字と図形がゆっくり流れます。選択箇所は黄色とライム色の間で変化し、メインボタンには英字が流れ、ページ切り替え時には色の面が通り過ぎます。ダークのみ。"
+  },
+  "version": "2.0.0",
+  "author": "Dice!Next",
+  "colors": {
+    "dark": {
+      "background": "#030303",
+      "foreground": "#FAFAFA",
+      "card": "#141414",
+      "cardForeground": "#FAFAFA",
+      "popover": "#303030",
+      "popoverForeground": "#FFFFFF",
+      "primary": "#9BCD00",
+      "primaryForeground": "#090909",
+      "primaryText": "#9BCD00",
+      "secondary": "#272727",
+      "secondaryForeground": "#FAFAFA",
+      "muted": "#222222",
+      "mutedForeground": "#ADADAD",
+      "accent": "#363636",
+      "accentForeground": "#FFFFFF",
+      "destructive": "#D53617",
+      "destructiveForeground": "#FFFFFF",
+      "border": "#363636",
+      "input": "#525252",
+      "ring": "#FFDE00",
+      "sidebar": "#070707",
+      "success": "#46E592",
+      "warning": "#FF9F21",
+      "info": "#25C4FF",
+      "loadLow": "#3EC017",
+      "loadMedium": "#FFB123",
+      "loadHigh": "#FF5433",
+      "chart1": "#16E8CF",
+      "chart2": "#FFDE00",
+      "chart3": "#FF8140"
+    }
+  },
+  "parts": {
+    "page": {
+      "fill": "$background",
+      "texture": {
+        "kind": "stripes",
+        "color": "$foreground/2",
+        "size": 5
+      },
+      "effects": [
+        {
+          "kind": "bands",
+          "text": "CATOFFICIAL",
+          "size": 168,
+          "speed": 22,
+          "color": "$foreground/6",
+          "lines": [
+            "ONEBOT 11",
+            "[ON]",
+            "BOT",
+            "EVERY MESSAGE FINDS ITS WAY HOME.|PLUG IN, STRETCH OUT AND STAY ONLINE.",
+            "THE BOT LISTENS. THE CAT REPLIES.|GROUP OR PRIVATE: ALWAYS AWAKE.",
+            "STAY ONLINE",
+            "HTTP:WS:SSE",
+            "SEND RECEIVE REPLY REPEAT"
+          ],
+          "shapes": [
+            "@cat",
+            "@bars",
+            "@slashes",
+            "@plug",
+            "@bubble",
+            "@ring"
+          ]
+        },
+        {
+          "kind": "sweep",
+          "color": "#56D50D",
+          "next": "#2A6600",
+          "last": "#163200",
+          "stripes": 8,
+          "seconds": 0.8
+        }
+      ]
+    },
+    "login": {
+      "fill": "$background",
+      "texture": {
+        "kind": "stripes",
+        "color": "$foreground/3",
+        "size": 5
+      },
+      "effects": [
+        {
+          "kind": "bands",
+          "text": "CATOFFICIAL",
+          "size": 190,
+          "speed": 26,
+          "color": "$foreground/8",
+          "lines": [
+            "ONEBOT 11",
+            "[ON]",
+            "BOT",
+            "EVERY MESSAGE FINDS ITS WAY HOME.|PLUG IN, STRETCH OUT AND STAY ONLINE.",
+            "THE BOT LISTENS. THE CAT REPLIES.|GROUP OR PRIVATE: ALWAYS AWAKE.",
+            "STAY ONLINE",
+            "HTTP:WS:SSE",
+            "SEND RECEIVE REPLY REPEAT"
+          ],
+          "shapes": [
+            "@cat",
+            "@bars",
+            "@slashes",
+            "@plug",
+            "@bubble",
+            "@ring"
+          ]
+        }
+      ]
+    },
+    "login.card": {
+      "fill": "#0A0A0A",
+      "border": {
+        "color": "#050505",
+        "width": 2
+      },
+      "shape": {
+        "style": "round",
+        "size": 0
+      },
+      "shadow": null,
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/5",
+        "size": 4
+      },
+      "frame": {
+        "kind": "reel",
+        "text": "LOGIN",
+        "color": "#262626",
+        "src": "images/logo-spray.webp",
+        "size": 420,
+        "x": -96,
+        "y": -104
+      }
+    },
+    "scrollbar": {
+      "fill": "#777777",
+      "shape": {
+        "style": "pill"
+      },
+      "thickness": 5,
+      "states": {
+        "hover": {
+          "fill": "$primary"
+        }
+      }
+    },
+    "loading": {
+      "text": "#9BCD00",
+      "spinner": "rise",
+      "label": {
+        "text": "NOW LOADING",
+        "face": "bold",
+        "size": 24,
+        "spacing": 0.05,
+        "italic": true
+      }
+    },
+    "sidebar": {
+      "fill": "#060606",
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/3",
+        "size": 4
+      },
+      "border": {
+        "color": "#303030"
+      }
+    },
+    "topbar": {
+      "fill": "#050505",
+      "border": {
+        "color": "#252525"
+      },
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/4",
+        "size": 4
+      },
+      "states": {
+        "scrolled": {
+          "fill": "#050505DE",
+          "blur": 12
+        }
+      }
+    },
+    "nav.item": {
+      "shape": {
+        "style": "round",
+        "size": 6
+      },
+      "fill": null,
+      "text": "#F8F8F8",
+      "font": {
+        "weight": 800,
+        "italic": true
+      },
+      "marks": [
+        {
+          "kind": "bar",
+          "side": "bottom",
+          "size": 1,
+          "length": 90,
+          "color": "#202020"
+        }
+      ],
+      "motion": {
+        "kind": "pop",
+        "color": "#9BCD00"
+      },
+      "states": {
+        "hover": {
+          "fill": "#303030",
+          "text": "#FFFFFF",
+          "marks": null
+        },
+        "selected": {
+          "fill": "#FFDE00",
+          "text": "$primaryForeground",
+          "marks": null
+        },
+        "pressed": {
+          "fill": "#C2DC00",
+          "text": "$primaryForeground",
+          "marks": null
+        }
+      }
+    },
+    "page.header": {
+      "marks": [
+        {
+          "kind": "text",
+          "text": "{page}",
+          "at": "tr",
+          "size": 11,
+          "spacing": 0.1,
+          "color": "#CECECE",
+          "y": 10
+        }
+      ]
+    },
+    "page.title": {
+      "font": {
+        "weight": 800,
+        "italic": true,
+        "spacing": 0.015
+      }
+    },
+    "section.title": {
+      "font": {
+        "weight": 800
+      },
+      "text": "#FAFAFA"
+    },
+    "card": {
+      "fill": {
+        "from": "#1C1C1CFA",
+        "to": "#101010F7"
+      },
+      "texture": {
+        "kind": "dots",
+        "color": "#0000001A",
+        "size": 4
+      },
+      "border": {
+        "color": "#333333",
+        "width": 2.5
+      },
+      "shape": {
+        "style": "round",
+        "size": [
+          17,
+          17,
+          4,
+          17
+        ]
+      },
+      "shadow": {
+        "color": "#000000B8",
+        "x": 0,
+        "y": 3,
+        "blur": 0
+      }
+    },
+    "row": {
+      "states": {
+        "hover": {
+          "fill": "$foreground/8"
+        },
+        "pressed": {
+          "fill": "$foreground/14"
+        }
+      }
+    },
+    "button": {
+      "shape": {
+        "style": "pill"
+      },
+      "font": {
+        "weight": 800,
+        "italic": true
+      },
+      "shadow": null,
+      "states": {
+        "disabled": {
+          "fill": "#252525",
+          "text": "#AAAAAA",
+          "texture": null,
+          "border": {
+            "color": "#383838",
+            "width": 2
+          }
+        }
+      }
+    },
+    "button.primary": {
+      "fill": "#080808",
+      "text": "#FFFFFF",
+      "border": {
+        "color": "#575757",
+        "width": 2.5
+      },
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/5",
+        "size": 4
+      },
+      "motion": {
+        "kind": "drive",
+        "color": "#A2CF00"
+      },
+      "states": {
+        "hover": {
+          "fill": "#FFDE00",
+          "text": "$primaryForeground",
+          "texture": null,
+          "border": null
+        },
+        "pressed": {
+          "fill": "#BFD600",
+          "text": "#080808",
+          "texture": null,
+          "border": null
+        }
+      }
+    },
+    "button.secondary": {
+      "fill": {
+        "from": "#383838",
+        "to": "#202020"
+      },
+      "text": "$foreground",
+      "border": {
+        "color": "#575757",
+        "width": 2
+      },
+      "motion": {
+        "kind": "pop",
+        "color": "#A2CF00"
+      },
+      "states": {
+        "hover": {
+          "fill": "#FFDE00",
+          "text": "#080808",
+          "border": null
+        },
+        "pressed": {
+          "fill": "#C3D800",
+          "text": "#080808",
+          "border": null
+        }
+      }
+    },
+    "button.outline": {
+      "fill": "#090909",
+      "text": "$foreground",
+      "border": {
+        "color": "#575757",
+        "width": 2.5
+      },
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/6",
+        "size": 4
+      },
+      "motion": {
+        "kind": "pop",
+        "color": "#A2CF00"
+      },
+      "states": {
+        "hover": {
+          "fill": "#FFDE00",
+          "text": "#080808",
+          "border": null,
+          "texture": null
+        },
+        "pressed": {
+          "fill": "#C3D800",
+          "text": "#080808",
+          "border": null,
+          "texture": null
+        }
+      }
+    },
+    "button.ghost": {
+      "states": {
+        "hover": {
+          "fill": "#343434",
+          "text": "$primary"
+        },
+        "pressed": {
+          "fill": "#494949"
+        }
+      }
+    },
+    "button.step": {
+      "fill": "#0B0B0B",
+      "text": "#E8E8E8",
+      "border": {
+        "color": "#4A4A4A",
+        "width": 3
+      },
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/5",
+        "size": 4
+      },
+      "motion": {
+        "kind": "halo",
+        "color": "#9BCD00"
+      },
+      "states": {
+        "hover": {
+          "fill": "#0B0B0B",
+          "text": "#FFFFFF",
+          "border": {
+            "color": "#5C5C5C",
+            "width": 3
+          }
+        },
+        "pressed": {
+          "fill": "#0B0B0B",
+          "text": "#FFFFFF",
+          "border": {
+            "color": "#4A4A4A",
+            "width": 3
+          }
+        }
+      }
+    },
+    "button.destructive": {
+      "fill": "#BA280F",
+      "text": "#FFFFFF",
+      "border": {
+        "color": "#0B0B0B",
+        "width": 2
+      },
+      "states": {
+        "hover": {
+          "fill": "#D12B11"
+        },
+        "pressed": {
+          "fill": "#922109"
+        }
+      }
+    },
+    "input": {
+      "fill": "#080808",
+      "border": {
+        "color": "$input",
+        "width": 2
+      },
+      "shape": {
+        "style": "round",
+        "size": 16
+      },
+      "shadow": null,
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/4",
+        "size": 4
+      },
+      "motion": {
+        "kind": "pop",
+        "color": "#9BCD00"
+      },
+      "states": {
+        "hover": {
+          "border": {
+            "color": "#929292",
+            "width": 2
+          }
+        },
+        "focus": {
+          "border": {
+            "color": "#FFDE00",
+            "width": 2.5
+          }
+        }
+      }
+    },
+    "switch": {
+      "fill": "#383838",
+      "shape": {
+        "style": "pill"
+      },
+      "border": {
+        "color": "#575757",
+        "width": 2.5
+      },
+      "states": {
+        "selected": {
+          "fill": "#55AD00"
+        }
+      }
+    },
+    "switch.thumb": {
+      "fill": {
+        "from": "#C4C4C8",
+        "to": "#5A5A5E"
+      },
+      "shape": {
+        "style": "pill"
+      },
+      "border": {
+        "color": "#070707",
+        "width": 2
+      },
+      "shadow": null
+    },
+    "checkbox": {
+      "fill": "#060606",
+      "border": {
+        "color": "#969696",
+        "width": 2
+      },
+      "shape": {
+        "style": "pill"
+      },
+      "shadow": null,
+      "states": {
+        "selected": {
+          "fill": "#55E940",
+          "text": "#070707",
+          "border": {
+            "color": "#080808",
+            "width": 2
+          }
+        }
+      }
+    },
+    "tabs": {
+      "fill": "#070707",
+      "text": "#FAFAFA",
+      "shape": {
+        "style": "pill"
+      },
+      "border": {
+        "color": "#393939",
+        "width": 2.5
+      },
+      "shadow": null,
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/6",
+        "size": 4
+      }
+    },
+    "tabs.item": {
+      "shape": {
+        "style": "round",
+        "size": 7
+      },
+      "shadow": null,
+      "font": {
+        "weight": 800,
+        "italic": true
+      },
+      "text": "#F8F8F8",
+      "motion": {
+        "kind": "pop",
+        "color": "#9BCD00"
+      },
+      "states": {
+        "hover": {
+          "fill": "#323232",
+          "text": "#FFFFFF"
+        },
+        "selected": {
+          "fill": "#FFDE00",
+          "text": "#090909"
+        }
+      }
+    },
+    "badge": {
+      "shape": {
+        "style": "pill"
+      },
+      "font": {
+        "weight": 800
+      }
+    },
+    "badge.neutral": {
+      "fill": "$secondary",
+      "text": "$secondaryForeground"
+    },
+    "badge.primary": {
+      "fill": {
+        "from": "#20BBFF",
+        "to": "#15F2CC",
+        "angle": 90
+      },
+      "text": "#060606"
+    },
+    "dialog": {
+      "fill": "#090909",
+      "border": {
+        "color": "#414141",
+        "width": 3
+      },
+      "shape": {
+        "style": "round",
+        "size": [
+          21,
+          3,
+          21,
+          21
+        ]
+      },
+      "texture": {
+        "kind": "dots",
+        "color": "#0000004D",
+        "size": 4
+      },
+      "effects": [
+        {
+          "kind": "bands",
+          "text": "CATOFFICIAL",
+          "size": 420,
+          "speed": 22,
+          "color": "$foreground/10",
+          "lines": [
+            "ONEBOT 11",
+            "[ON]",
+            "BOT",
+            "EVERY MESSAGE FINDS ITS WAY HOME.|PLUG IN, STRETCH OUT AND STAY ONLINE.",
+            "THE BOT LISTENS. THE CAT REPLIES.|GROUP OR PRIVATE: ALWAYS AWAKE.",
+            "STAY ONLINE",
+            "HTTP:WS:SSE",
+            "SEND RECEIVE REPLY REPEAT"
+          ],
+          "shapes": [
+            "@cat",
+            "@bars",
+            "@slashes",
+            "@plug",
+            "@bubble",
+            "@ring"
+          ]
+        }
+      ]
+    },
+    "dialog.body": {
+      "fill": "#000000A8",
+      "texture": {
+        "kind": "dots",
+        "color": "$foreground/2",
+        "size": 4
+      },
+      "shape": {
+        "style": "round",
+        "size": 16
+      }
+    },
+    "overlay": {
+      "fill": "#000000A6",
+      "texture": {
+        "kind": "hatch",
+        "color": "#FFFFFF1A",
+        "size": 5
+      },
+      "blur": 5
+    },
+    "menu": {
+      "fill": "#303030",
+      "border": {
+        "color": "#090909",
+        "width": 2
+      },
+      "shape": {
+        "style": "round",
+        "size": 18
+      },
+      "shadow": {
+        "color": "#00000099",
+        "x": 0,
+        "y": 4,
+        "blur": 0
+      }
+    },
+    "menu.item": {
+      "shape": {
+        "style": "pill"
+      },
+      "font": {
+        "weight": 700,
+        "italic": true
+      },
+      "motion": {
+        "kind": "pop",
+        "color": "#9BCD00"
+      },
+      "states": {
+        "hover": {
+          "fill": "#474747",
+          "text": "#FFFFFF"
+        },
+        "selected": {
+          "fill": "#FFDE00",
+          "text": "#080808"
+        }
+      }
+    },
+    "tooltip": {
+      "fill": "#080808",
+      "text": "#F8F8F8",
+      "border": {
+        "color": "#484848",
+        "width": 2
+      },
+      "shape": {
+        "style": "round",
+        "size": 10
+      }
+    },
+    "toast": {
+      "border": {
+        "color": "#4B4B4B",
+        "width": 2
+      },
+      "shape": {
+        "style": "round",
+        "size": [
+          15,
+          15,
+          3,
+          15
+        ]
+      }
+    },
+    "progress": {
+      "fill": "#060606",
+      "thickness": 10,
+      "shape": {
+        "style": "pill"
+      }
+    },
+    "progress.bar": {
+      "fill": "#3EC017",
+      "shape": {
+        "style": "pill"
+      },
+      "motion": {
+        "kind": "march",
+        "color": "#0000002E"
+      }
+    },
+    "sign.new": {
+      "fill": "#F6FF00",
+      "border": {
+        "color": "#000000",
+        "width": 2.5
+      },
+      "motion": {
+        "kind": "hop"
+      }
+    },
+    "sign.alert": {
+      "fill": "#FF1408",
+      "border": {
+        "color": "#000000",
+        "width": 1.5
+      },
+      "motion": {
+        "kind": "hop"
+      }
+    },
+    "table.header": {
+      "fill": "#242424",
+      "text": "#FAFAFA",
+      "font": {
+        "weight": 800
+      }
+    },
+    "table.row": {
+      "states": {
+        "hover": {
+          "fill": "#2D2D2D"
+        },
+        "selected": {
+          "fill": "#103D41"
+        }
+      }
+    }
+  },
+  "shapes": {
+    "cat": {
+      "width": 1205,
+      "path": "M1187 224L1176 219L1163 219L1149 228L1145 238L1131 307L1128 313L1046 295L1063 221L1063 209L1055 195L1042 190L1029 191L1016 202L999 284L978 287L973 290L962 302L945 383L947 415L959 454L971 473L990 492L1005 503L1004 579L995 641L977 693L964 716L943 746L907 779L884 794L861 805L858 801L848 757L835 721L810 678L792 654L807 637L827 607L840 577L852 530L857 490L854 433L848 407L835 366L813 322L798 301L742 40L732 16L720 3L714 0L702 0L689 5L679 12L511 168L469 157L419 152L355 154L322 160L294 168L107 55L78 42L63 42L55 46L48 56L44 78L38 359L23 391L8 440L0 496L0 549L8 592L19 622L36 653L59 684L96 720L137 747L178 766L230 783L221 821L221 847L224 863L220 867L210 870L187 884L171 900L163 915L160 926L160 945L168 967L180 981L189 986L208 995L228 999L736 997L769 989L788 981L809 969L836 941L852 913L872 908L914 892L943 877L971 858L988 844L1033 796L1055 764L1077 719L1089 682L1100 633L1107 571L1107 516L1139 500L1164 477L1175 460L1187 433L1204 362L1204 348L1198 336L1190 328L1179 322L1195 243L1194 235ZM508 400L525 402L537 408L546 419L551 433L551 470L548 481L537 496L529 501L519 504L505 503L492 496L484 486L478 470L478 436L481 423L492 408ZM202 419L217 421L230 428L240 441L243 452L243 489L240 500L228 516L213 523L197 522L184 515L176 505L171 489L171 455L173 443L184 428L193 422Z"
+    },
+    "bubble": {
+      "width": 1240,
+      "path": "M170 0L1070 0Q1240 0 1240 170L1240 620Q1240 790 1070 790L560 790L300 1000L300 790L170 790Q0 790 0 620L0 170Q0 0 170 0ZM415 395Q415 480 330 480Q245 480 245 395Q245 310 330 310Q415 310 415 395ZM705 395Q705 480 620 480Q535 480 535 395Q535 310 620 310Q705 310 705 395ZM995 395Q995 480 910 480Q825 480 825 395Q825 310 910 310Q995 310 995 395Z"
+    },
+    "plug": {
+      "width": 640,
+      "path": "M140 0L230 0L230 280L140 280ZM410 0L500 0L500 280L410 280ZM40 330L600 330Q640 330 640 370L640 520Q640 750 390 780L390 1000L250 1000L250 780Q0 750 0 520L0 370Q0 330 40 330Z"
+    },
+    "bars": {
+      "width": 1500,
+      "path": "M50 0L1450 0Q1500 0 1500 50L1500 220Q1500 270 1450 270L50 270Q0 270 0 220L0 50Q0 0 50 0ZM50 365L1450 365Q1500 365 1500 415L1500 585Q1500 635 1450 635L50 635Q0 635 0 585L0 415Q0 365 50 365ZM50 730L1000 730Q1050 730 1050 780L1050 950Q1050 1000 1000 1000L50 1000Q0 1000 0 950L0 780Q0 730 50 730Z"
+    },
+    "slashes": {
+      "width": 1400,
+      "path": "M260 0L560 0L300 1000L0 1000ZM680 0L980 0L720 1000L420 1000ZM1100 0L1400 0L1140 1000L840 1000Z"
+    },
+    "ring": {
+      "width": 1000,
+      "path": "M1000 500Q1000 707 854 854Q707 1000 500 1000Q293 1000 146 854Q0 707 0 500Q0 293 146 146Q293 0 500 0Q707 0 854 146Q1000 293 1000 500ZM725 500Q725 593 659 659Q593 725 500 725Q407 725 341 659Q275 593 275 500Q275 407 341 341Q407 275 500 275Q593 275 659 341Q725 407 725 500ZM650 500Q650 562 606 606Q562 650 500 650Q438 650 394 606Q350 562 350 500Q350 438 394 394Q438 350 500 350Q562 350 606 394Q650 438 650 500Z"
+    }
+  }
+}

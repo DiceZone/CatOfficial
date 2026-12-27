@@ -306,7 +306,7 @@ export function RepliesPage() {
                 onDelete={(r) => void confirm({ title: t('common.delete'), description: `${title(r)} · ${t('replies.delete_confirm')}`, confirmLabel: t('common.delete'), destructive: true })
                   .then((ok) => { if (ok) void act(() => api.deleteReply(r.id), t('replies.deleted')); })} />}
         </div>
-        <div className="min-w-0 2xl:sticky 2xl:top-0"><TryIt /></div>
+        <div className="min-w-0 2xl:sticky 2xl:top-[var(--topbar-under)]"><TryIt /></div>
       </div>
       <ReplyForm open={formOpen} onOpenChange={setFormOpen} rule={editing} variables={query.data?.variables ?? []} onSaved={refresh} />
     </>

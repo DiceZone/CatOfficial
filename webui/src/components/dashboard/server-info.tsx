@@ -8,6 +8,7 @@ import { Cpu, HardDrive, MemoryStick, Server } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Progress } from '@/components/ui/progress';
 import { Skeleton } from '@/components/ui/skeleton';
 import { FeatureHelp } from '@/components/ui/feature-help';
 import { cn } from '@/lib/utils';
@@ -20,7 +21,7 @@ const HISTORY_KEY = ['server-info-history'] as const;
 const fmtMB = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`);
 const fmtGHz = (mhz: number) => (mhz >= 1000 ? `${(mhz / 1000).toFixed(2)} GHz` : `${mhz} MHz`);
 /** 按负载给颜色，进度条与曲线共用。 */
-const loadColor = (pct: number) => (pct >= 90 ? 'text-red-500' : pct >= 70 ? 'text-amber-500' : 'text-green-500');
+const loadColor = (pct: number) => (pct >= 90 ? 'text-load-high' : pct >= 70 ? 'text-load-medium' : 'text-load-low');
 
 /** 时间轴上的面积曲线：右端是最新样本，宽度代表 window 秒。数值 0–100。 */
 const Sparkline: React.FC<{ data: HistoryPoint[]; window: number; end: number; title?: string; className?: string; tall?: boolean }> = ({ data, window, end, title, className, tall }) => {
@@ -58,9 +59,7 @@ const ResourceMeter: React.FC<{ icon: LucideIcon; label: string; pct: number; de
         <div className="text-sm font-semibold tabular-nums">{known ? `${Math.round(clamped)}%` : '—'}</div>
       </div>
       <div className="truncate text-xs text-muted-foreground" title={detail}>{detail}</div>
-      <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
-        <div className={cn('h-full rounded-full bg-current transition-all', color)} style={{ width: `${clamped}%` }} />
-      </div>
+      <Progress value={clamped} className="h-1" barClassName={cn('bg-current', color)} />
       <Sparkline data={history} window={window} end={end} tall title={note} className={cn(color, 'mt-auto')} />
     </div>
   );
@@ -134,9 +133,7 @@ export function ServerInfo() {
                 </span>
                 <span className="shrink-0 tabular-nums text-muted-foreground">{d.used_gb} / {d.total_gb} GB · {d.load}%</span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                <div className={cn('h-full rounded-full bg-current transition-all', loadColor(d.load))} style={{ width: `${Math.min(100, d.load)}%` }} />
-              </div>
+              <Progress value={d.load} className="h-1.5" barClassName={cn('bg-current', loadColor(d.load))} />
             </div>
           ))}
         </div>

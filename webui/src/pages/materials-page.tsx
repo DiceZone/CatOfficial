@@ -121,7 +121,7 @@ export function MaterialsPage() {
             {items.length === 0 && !busy && current?.runtime?.online && <p className="text-sm text-muted-foreground">{t('materials.empty')}</p>}
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-[repeat(auto-fill,minmax(13rem,1fr))] sm:gap-4">
               {items.map((item) => (
-                <article key={item.image_id} className="min-w-0 overflow-hidden rounded-lg border bg-card">
+                <article key={item.image_id} data-skin="card" className="min-w-0 overflow-hidden rounded-lg border bg-card">
                   <Thumbnail item={item} open={setPreview} />
                   <div className="space-y-1.5 p-2.5 sm:p-3">
                     <h3 title={item.file_name || item.image_id} className="truncate text-sm font-medium">{item.file_name || item.image_id}</h3>

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { LoadingMark } from '@/components/ui/loading-mark';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatDateTime, useToast } from '@/lib/bdc-compat';
 import { Loader2 } from "lucide-react";
@@ -105,7 +106,7 @@ export function FileOpsList({ call, reloadKey = 0 }: {
             {records === null ? (
               <TableRow>
                 <TableCell colSpan={5} className="py-10 text-center">
-                  <Loader2 className="mx-auto h-5 w-5 animate-spin text-muted-foreground" />
+                  <LoadingMark><Loader2 className="mx-auto h-5 w-5 animate-spin text-muted-foreground" /></LoadingMark>
                 </TableCell>
               </TableRow>
             ) : records.length === 0 ? (

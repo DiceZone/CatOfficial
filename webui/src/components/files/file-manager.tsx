@@ -17,6 +17,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Di
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { LoadingMark } from '@/components/ui/loading-mark';
+import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { apiClient, formatDateTime, useToast } from '@/lib/bdc-compat';
@@ -687,6 +689,7 @@ export function FileManager({
           />
         ) : (
           <div
+            data-skin="input"
             className="flex min-h-9 cursor-text flex-wrap items-center gap-1 rounded-md border border-border bg-background px-3 py-1.5 text-sm"
             // 进编辑态时按当前目录填。pathDraft 只在失焦时同步的话，
             // 进了子目录再点开，框里是上一次留下的旧路径。
@@ -777,12 +780,7 @@ export function FileManager({
             </div>
             {job.status === "running" && (
               <>
-                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-muted">
-                  <div
-                    className="h-full rounded-full bg-sky-500 transition-all"
-                    style={{ width: `${job.percent}%` }}
-                  />
-                </div>
+                <Progress value={job.percent} className="mt-1.5 h-1.5" barClassName="bg-sky-500" />
                 {job.current && (
                   <div className="mt-1 truncate font-mono text-3xs text-muted-foreground">
                     {job.current}
@@ -1052,7 +1050,7 @@ export function FileManager({
           <div className="overflow-hidden rounded-md border">
             <Suspense fallback={
               <div className="flex h-[60vh] items-center justify-center">
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                <LoadingMark><Loader2 className="h-5 w-5 animate-spin text-muted-foreground" /></LoadingMark>
               </div>
             }>
               {editor && (

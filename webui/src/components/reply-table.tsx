@@ -115,7 +115,7 @@ export function ReplyTable({ rules, filterText, matchTypeFilter, statusFilter, o
         </div>
         {shown.length === 0 ? <div className="rounded-lg border px-4 py-10 text-center text-sm">{empty}</div> : shown.map((r) => {
           const lim = limits(r);
-          return <article key={r.id} className={cn('overflow-hidden rounded-xl border bg-card shadow-sm', !r.enabled && 'opacity-70')}>
+          return <article key={r.id} data-skin="card" className={cn('overflow-hidden rounded-xl border bg-card shadow-sm', !r.enabled && 'opacity-70')}>
             <div className="flex items-start justify-between gap-3 border-b px-4 py-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-1.5">

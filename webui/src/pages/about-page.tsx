@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import { Progress } from '@/components/ui/progress';
 import { Switch } from '@/components/ui/switch';
 import { FeatureHelp } from '@/components/ui/feature-help';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -197,9 +198,7 @@ function UpdateCard() {
                 <span>{t(`about.phase_${phase}`)}</span>
                 <span>{formatBytes(status.downloadedBytes)} / {formatBytes(status.totalBytes)}</span>
               </div>
-              <div className="h-2 overflow-hidden rounded-full bg-muted">
-                <div className="h-full bg-primary transition-all" style={{ width: `${Math.min(100, status.totalBytes > 0 ? (status.downloadedBytes / status.totalBytes) * 100 : 0)}%` }} />
-              </div>
+              <Progress value={status.totalBytes > 0 ? (status.downloadedBytes / status.totalBytes) * 100 : 0} />
             </div>
           )}
         </div>

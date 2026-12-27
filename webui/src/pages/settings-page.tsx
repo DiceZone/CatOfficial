@@ -1,7 +1,7 @@
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { MailCheck, Plus, Save, Trash2, TriangleAlert } from 'lucide-react';
+import { MailCheck, Plus, Save, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -9,8 +9,10 @@ import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { PageHeader } from '@/components/page-header';
+import { SkinSettingsCard } from '@/components/skin-settings-card';
 import { Choice, Field, TagInput, Toggle, digits, errorText } from '@/components/form';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { WarningIcon } from '@/components/ui/warning-icon';
 import { api, botLabel, type Settings } from '@/lib/api';
 
 const isEmail = (v: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
@@ -64,7 +66,7 @@ export function SettingsPage() {
 
       {s.webui.host === '0.0.0.0' && (
         <Card className="border-amber-500/40 bg-amber-500/5">
-          <CardContent className="flex items-start gap-3 text-sm"><TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />{t('settings.public_warning')}</CardContent>
+          <CardContent className="flex items-start gap-3 text-sm"><WarningIcon className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />{t('settings.public_warning')}</CardContent>
         </Card>
       )}
 
@@ -163,6 +165,8 @@ export function SettingsPage() {
           </Field>
         </CardContent>
       </Card>
+
+      <SkinSettingsCard />
 
       <Card>
         <CardHeader><CardTitle>{t('settings.tray_title')}</CardTitle><CardDescription>{t('settings.tray_desc')}</CardDescription></CardHeader>

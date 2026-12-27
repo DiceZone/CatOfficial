@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { cva, type VariantProps } from 'class-variance-authority';
 import { cn } from '@/lib/utils';
+import { skinPart } from '@/skin/part';
 
 const badgeVariants = cva(
   'inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2',
@@ -26,12 +27,15 @@ const badgeVariants = cva(
   }
 );
 
+const BADGE_PARTS = { default: 'badge.primary', secondary: 'badge.neutral', outline: 'badge.neutral', neutral: 'badge.neutral',
+  destructive: 'badge.danger', danger: 'badge.danger', success: 'badge.success', warning: 'badge.warning', info: 'badge.info' } as const;
+
 export interface BadgeProps
   extends React.HTMLAttributes<HTMLDivElement>,
     VariantProps<typeof badgeVariants> {}
 
 function Badge({ className, variant, ...props }: BadgeProps) {
-  return <div className={cn(badgeVariants({ variant }), className)} {...props} />;
+  return <div className={cn(badgeVariants({ variant }), className)} {...skinPart(BADGE_PARTS[variant ?? 'default'], className)} {...props} />;
 }
 
 export { Badge, badgeVariants };

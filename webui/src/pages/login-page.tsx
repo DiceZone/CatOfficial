@@ -2,27 +2,11 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Brand } from '@/components/layout/brand';
+import { LoginFrame } from '@/components/skin/login-card';
 import { api } from '@/lib/api';
-
-function AuthCard({ title, description, children }: { title: string; description?: string; children: React.ReactNode }) {
-  return (
-    <div className="flex min-h-dvh items-center justify-center bg-background p-4">
-      <Card className="w-full max-w-sm">
-        <CardHeader>
-          <div className="mb-2"><Brand /></div>
-          <CardTitle>{title}</CardTitle>
-          {description && <CardDescription>{description}</CardDescription>}
-        </CardHeader>
-        <CardContent>{children}</CardContent>
-      </Card>
-    </div>
-  );
-}
 
 export function LoginPage() {
   const { t } = useTranslation();
@@ -47,7 +31,7 @@ export function LoginPage() {
   };
 
   return (
-    <AuthCard title={t('login.title')}>
+    <LoginFrame title={t('login.title')}>
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="password">{t('login.password')}</Label>
@@ -57,7 +41,7 @@ export function LoginPage() {
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <Button type="submit" className="w-full" disabled={busy || !password}>{t('login.submit')}</Button>
       </form>
-    </AuthCard>
+    </LoginFrame>
   );
 }
 
@@ -93,7 +77,7 @@ export function ChangePasswordPage() {
   };
 
   return (
-    <AuthCard title={t('login.change_title')} description={t('login.change_hint')}>
+    <LoginFrame title={t('login.change_title')} description={t('login.change_hint')}>
       <form onSubmit={submit} className="space-y-4">
         <div className="space-y-2">
           <Label htmlFor="new-password">{t('login.new_password')}</Label>
@@ -111,6 +95,6 @@ export function ChangePasswordPage() {
         <Button type="submit" className="w-full" disabled={busy || !password || password !== confirm || tooShort}>{t('login.change_submit')}</Button>
         <Button type="button" variant="ghost" className="w-full" onClick={logout}>{t('login.logout')}</Button>
       </form>
-    </AuthCard>
+    </LoginFrame>
   );
 }

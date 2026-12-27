@@ -19,6 +19,8 @@ import { FilesPage } from '@/pages/files-page';
 import { TerminalPage } from '@/pages/terminal-page';
 import { ProgramsPage } from '@/pages/programs-page';
 import { StyledDialogProvider } from '@/components/styled-dialog';
+import { useDocumentTheme } from '@/lib/theme';
+import { coverPage, revealPage } from '@/skin/sweep';
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false } } });
 
@@ -49,9 +51,17 @@ function Shell() {
   const client = useQueryClient();
   const session = useQuery({ queryKey: ['session'], queryFn: api.session });
   const [path, setPath] = React.useState(readPath);
+  const shown = React.useRef(path);
 
   React.useEffect(() => {
-    const update = () => setPath(readPath());
+    // 皮肤有切换页面的过场时，先盖住旧页面再切换；没有时立即切换。
+    const update = async () => {
+      if (readPath() !== shown.current) await coverPage(readPath());
+      const next = readPath();
+      if (next === shown.current) revealPage();
+      shown.current = next;
+      setPath(next);
+    };
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, []);
@@ -71,6 +81,7 @@ function Shell() {
 }
 
 export function App() {
+  useDocumentTheme();
   return (
     <QueryClientProvider client={queryClient}>
       <StyledDialogProvider>

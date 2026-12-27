@@ -5,6 +5,31 @@
     <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>CatOfficial</title>
+    <script>
+      (function () {
+        var dark = false;
+        try {
+          var theme = localStorage.getItem('catofficial.theme');
+          dark = theme ? theme === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+          // 皮肤：首次绘制前写入已编译的样式。网址带 ?skin=off 时停用皮肤。
+          var href = location.href.replace(/([?&])skin=off(&|(?=#|$))/, function (all, start, next) { return next ? start : ''; });
+          if (href !== location.href) {
+            localStorage.removeItem('catofficial.skin');
+            history.replaceState(null, '', href);
+          }
+          var skin = JSON.parse(localStorage.getItem('catofficial.skin') || 'null');
+          if (skin && typeof skin.css === 'string') {
+            var style = document.createElement('style');
+            style.id = 'dn-skin';
+            style.textContent = (skin.images || '') + skin.css;
+            document.head.appendChild(style);
+            if (skin.modes && skin.modes.length === 1) dark = skin.modes[0] === 'dark';
+            if (localStorage.getItem('catofficial.skin-still')) document.documentElement.setAttribute('data-skin-still', '');
+          }
+        } catch (e) {}
+        document.documentElement.classList.toggle('dark', dark);
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

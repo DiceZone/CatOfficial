@@ -6,8 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json && vite build",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "build": "npm run skin:check && tsc -p tsconfig.json && vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "skin:sync": "node scripts/sync-skin.mjs",
+    "skin:check": "node scripts/sync-skin.mjs --check"
   },
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.5",
@@ -41,7 +43,8 @@
     "react-dom": "^18.3.1",
     "react-i18next": "^14.1.2",
     "sonner": "2.0.8",
-    "tailwind-merge": "3.7.0"
+    "tailwind-merge": "3.7.0",
+    "zustand": "^4.5.7"
   },
   "devDependencies": {
     "@tailwindcss/typography": "^0.5.0",

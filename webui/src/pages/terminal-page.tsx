@@ -334,7 +334,7 @@ export function TerminalPage() {
 
           {/* 终端区套一块灰色面板：黑底不直接贴着卡片，一眼能看出「这一块是另一个世界」。 */}
           <CardContent>
-            <div className="rounded-lg border border-slate-300 bg-slate-100 p-3 dark:border-slate-900 dark:bg-slate-800">
+            <div className="rounded-lg border border-slate-300 bg-slate-100 p-3 dark:border-slate-900 dark:bg-slate-800 [html:has(#dn-skin:not(:empty))_&]:dark:bg-muted">
               {/* 高度在运行时量出来，不写死像素：写死的话上面加一行标题、标签条
                   换一次行，htop 这类全屏程序就被裁掉下半截。 */}
               <div ref={holder} className="min-h-[320px] w-full overflow-hidden rounded-md bg-[#0f0f12] p-2" />
