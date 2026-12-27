@@ -1901,6 +1901,22 @@ TEST(OneBotRelayConfigAndSelfLoopGuard) {
     }
     CHECK(threw);
 
+    // 反向 WebSocket 连回自己服务的 OneBot 机器人的监听端口，同样拒绝；只服务其他机器人、端口不同或没开透传时放行。
+    const auto reverseLoop = [](bool relay, int port, std::vector<std::string> bots) {
+        try {
+            parseConfig(json{
+                {"bots", {{{"id", "rev"}, {"type", "onebot"}, {"connection", "reverse"}, {"port", 6800}, {"relay", relay}}}},
+                {"connections", {{{"id", "cli"}, {"type", "ws_client"}, {"url", "ws://localhost:" + std::to_string(port) + "/"}, {"bots", bots}}}},
+            });
+            return false;
+        } catch (const std::exception&) { return true; }
+    };
+    CHECK(reverseLoop(true, 6800, {}));
+    CHECK(reverseLoop(true, 6800, {"rev"}));
+    CHECK(!reverseLoop(true, 6800, {"other"}));
+    CHECK(!reverseLoop(true, 6801, {}));
+    CHECK(!reverseLoop(false, 6800, {}));
+
     // 未开启透传或连接停用时不误报自环。
     const auto okDisabled = parseConfig(json{
         {"bots", {{{"id", "ob"}, {"type", "onebot"}, {"connection", "forward"}, {"url", "ws://localhost:6700/"}, {"relay", false}}}},
@@ -2133,6 +2149,61 @@ TEST(OneBotRelayActionEchoIsolationStreamTimeoutAndDisconnect) {
     client->detachSession(s2);
     CHECK(!client->online());
     CHECK_EQ(disconnected.value("retcode", 0), 1200);
+}
+
+TEST(OneBotRelayToleratesNullFields) {
+    auto store = std::make_shared<Store>(":memory:");
+    auto hub = std::make_shared<Hub>(Config{}, store, nullptr);
+    hub->init();
+    BotConfig b;
+    b.id = "ob_null"; b.type = "onebot"; b.relay = true;
+    std::vector<LegacyMessage> bound;
+    std::vector<json> events, strings;
+    ConnectionConfig cStr; cStr.id = "str"; cStr.messageFormat = "string";
+    hub->addSink(cStr, {}, [&](const json& e) { strings.push_back(e); });
+    auto client = std::make_shared<LegacyClient>(b, LegacyClient::Hooks{
+        [&](const LegacyMessage& m) { bound.push_back(m); },
+        [&](const json& e) { events.push_back(e); hub->emit("ob_null", e); }, {}}, nullptr);
+    std::vector<json> sent;
+    client->attachSession([&](const std::string& raw) { sent.push_back(json::parse(raw)); return true; }, 70001);
+
+    // 上游的字段可能是 null：按没有处理，事件照常转发，不能抛出异常（在网络线程里会终止整个进程）。
+    const json base{{"post_type", "message"}, {"message_type", "group"}, {"self_id", 70001}, {"group_id", 1}, {"user_id", 2}, {"message", "hi"}};
+    json e = base; e["sender"] = {{"role", nullptr}, {"card", nullptr}};
+    client->receiveRaw(e.dump());
+    CHECK_EQ(bound.size(), std::size_t(1));
+    CHECK_EQ(bound[0].role, std::string("member"));
+    e = base; e["message_type"] = nullptr; client->receiveRaw(e.dump());
+    e = base; e["message"] = json::array({json{{"type", nullptr}, {"data", nullptr}}, json{{"type", "text"}, {"data", {{"text", nullptr}}}}}); client->receiveRaw(e.dump());
+    e = base; e.erase("message"); e["raw_message"] = nullptr; client->receiveRaw(e.dump());
+    CHECK_EQ(events.size(), std::size_t(4));
+    CHECK_EQ(strings.size(), std::size_t(4));
+    const auto vars = hub->variablesForLegacy(client.get(), &events[0]);
+    CHECK_EQ(vars.at("sender"), std::string());
+
+    // 回应里的 null 与字符串 retcode 也要给下游一个完整的结果。
+    auto reply = [&](json r) {
+        json out;
+        client->handle("any", json::object(), [&](json x) { out = std::move(x); });
+        r["echo"] = sent.back()["echo"];
+        client->receiveRaw(r.dump());
+        return out;
+    };
+    auto r = reply({{"status", "ok"}, {"retcode", 0}, {"data", nullptr}, {"message", nullptr}, {"stream", nullptr}});
+    CHECK_EQ(r["status"], json("ok")); CHECK_EQ(r["message"], json("")); CHECK_EQ(r["wording"], json("")); CHECK_EQ(r["stream"], json("normal-action"));
+    r = reply({{"status", nullptr}, {"retcode", "0"}});
+    CHECK_EQ(r["status"], json("ok")); CHECK_EQ(r["retcode"], json(0));
+    r = reply({{"status", "failed"}, {"retcode", nullptr}, {"message", "不行"}});
+    CHECK_EQ(r["retcode"], json(1200)); CHECK_EQ(r["wording"], json("不行"));
+    r = reply({{"status", nullptr}, {"retcode", 100}});
+    CHECK_EQ(r["status"], json("failed"));
+
+    // 转换回应时出错：下游仍收到失败结果，不会一直等。
+    int calls = 0; json last;
+    client->handle("any", json::object(), [&](json x) { last = std::move(x); if (++calls == 1) throw std::runtime_error("boom"); });
+    client->receiveRaw(json{{"status", "ok"}, {"retcode", 0}, {"echo", sent.back()["echo"]}}.dump());
+    CHECK_EQ(calls, 2);
+    CHECK_EQ(last.value("retcode", 0), 1200);
 }
 
 TEST(OneBotRelayCustomRepliesAndPassThrough) {

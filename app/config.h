@@ -373,19 +373,29 @@ inline Config parseConfig(const nlohmann::json& input) {
         return std::make_pair(host, port);
     };
     auto isLoopback = [](const std::string& h) { return h == "127.0.0.1" || h == "localhost" || h == "::1"; };
+    auto pointsHere = [&](const std::string& target, std::string listenHost) {
+        std::transform(listenHost.begin(), listenHost.end(), listenHost.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+        return isLoopback(target) || (!listenHost.empty() && listenHost != "0.0.0.0" && listenHost != "::" && listenHost == target);
+    };
     for (const auto& b : c.bots) {
         if (!b.enabled || b.type != "onebot" || b.reverse() || !b.relay) continue;
         const auto hp = parseWsHostPort(b.url);
         if (!hp) continue;
         for (const auto& conn : c.connections) {
             if (!conn.enabled || conn.type != "ws_server" || conn.port != hp->second) continue;
-            std::string listenHost = conn.host;
-            std::transform(listenHost.begin(), listenHost.end(), listenHost.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-            const bool sameLocal = isLoopback(hp->first)
-                || (!listenHost.empty() && listenHost != "0.0.0.0" && listenHost != "::" && listenHost == hp->first);
-            if (sameLocal)
+            if (pointsHere(hp->first, conn.host))
                 throw std::runtime_error("OneBot 机器人「" + (b.name.empty() ? b.id : b.name) + "」的上游地址不能指向本机已启用的 WebSocket 服务端端口（会造成循环转发）");
         }
+    }
+    // 反过来也一样：反向 WebSocket 连接不能连回它自己服务的 OneBot 机器人的监听端口。
+    for (const auto& conn : c.connections) {
+        if (!conn.enabled || conn.type != "ws_client") continue;
+        const auto hp = parseWsHostPort(conn.url);
+        if (!hp) continue;
+        for (const auto& b : c.bots)
+            if (b.enabled && b.type == "onebot" && b.reverse() && b.relay && b.port == hp->second && conn.serves(b.id) && pointsHere(hp->first, b.host))
+                throw std::runtime_error("连接「" + (conn.name.empty() ? conn.id : conn.name) + "」的地址不能指向 OneBot 机器人「"
+                    + (b.name.empty() ? b.id : b.name) + "」的监听端口（会造成循环转发）");
     }
     if (c.webuiEnabled && ports.count(c.webuiPort)) throw std::runtime_error("面板端口不能与 OneBot 连接或机器人的端口相同");
     if (c.webhookStandalone) {

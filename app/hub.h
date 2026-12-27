@@ -197,7 +197,7 @@ public:
         json out = value;
         auto convert = [asString](json& obj) {
             if (!obj.is_object() || !obj.contains("message")) return;
-            const auto postType = obj.value("post_type", std::string());
+            const auto postType = protocol::text(obj, "post_type");
             const bool isMessageObj = obj["message"].is_array()
                 || obj.contains("message_format")
                 || obj.contains("message_type")
@@ -360,18 +360,18 @@ public:
             v["bot_sent"] = std::to_string(legacy->sent());
         }
         if (ev && ev->is_object()) {
-            const bool group = ev->value("message_type", std::string()) == "group";
-            const auto sender = ev->contains("sender") && (*ev)["sender"].is_object() ? (*ev)["sender"] : json::object();
-            const auto nick = sender.value("nickname", std::string());
-            const auto card = sender.value("card", std::string());
+            const bool group = protocol::text(*ev, "message_type") == "group";
+            const auto sender = protocol::object(*ev, "sender");
+            const auto nick = protocol::text(sender, "nickname");
+            const auto card = protocol::text(sender, "card");
             v["sender"] = nick;
             v["sender_card"] = card.empty() ? nick : card;
             if (const auto uid = onebot::number(ev->value("user_id", json()))) v["sender_id"] = std::to_string(*uid);
             v["sender_openid"] = "";
-            const auto plain = LegacyClient::plainText(ev->contains("message") ? (*ev)["message"] : json(ev->value("raw_message", std::string())));
+            const auto plain = LegacyClient::plainText(ev->contains("message") ? (*ev)["message"] : json(protocol::text(*ev, "raw_message")));
             v["message"] = event::trim(plain);
             if (group) {
-                v["group"] = ev->value("group_name", std::string());
+                v["group"] = protocol::text(*ev, "group_name");
                 if (const auto gid = onebot::number(ev->value("group_id", json()))) v["group_id"] = std::to_string(*gid);
                 v["group_openid"] = "";
             }
@@ -460,6 +460,7 @@ private:
         };
         std::vector<std::shared_ptr<Relay>> stopRelays;
         std::vector<std::shared_ptr<LegacyClient>> stopLegacies;
+        std::vector<std::pair<std::shared_ptr<LegacyClient>, const BotConfig*>> updateLegacies;
         std::vector<BotConfig> startList;
         {
             std::lock_guard lock(mu_);
@@ -481,7 +482,7 @@ private:
                     stopLegacies.push_back(it->second);
                     it = legacies_.erase(it);
                 } else {
-                    it->second->update(*next);
+                    updateLegacies.emplace_back(it->second, next);
                     ++it;
                 }
             }
@@ -499,6 +500,8 @@ private:
             say(LogLevel::info, "已停止官方机器人「" + r->displayName() + "」");
         }
         for (auto& l : stopLegacies) l->stop();
+        // 关闭透传会立即回应挂起的动作，要在放开锁之后进行。
+        for (auto& [client, next] : updateLegacies) client->update(*next);
         std::weak_ptr<Hub> weak = weak_from_this();
         for (const auto& b : startList) {
             if (b.official()) {
@@ -577,7 +580,7 @@ private:
     bool customReply(LegacyClient& client, const json& event) {
         auto service = replies();
         if (!service || !event.is_object()) return false;
-        const bool group = event.value("message_type", std::string()) == "group";
+        const bool group = protocol::text(event, "message_type") == "group";
         const auto groupId = onebot::number(event.value("group_id", json())).value_or(0);
         const auto userId = onebot::number(event.value("user_id", json())).value_or(0);
         if ((group && groupId == 0) || (!group && userId == 0)) return false;
@@ -586,7 +589,7 @@ private:
         in.botId = client.id();
         in.group = group;
         in.conversation = group ? ("g:" + std::to_string(groupId)) : ("u:" + std::to_string(userId));
-        in.text = event::trim(LegacyClient::plainText(event.contains("message") ? event["message"] : json(event.value("raw_message", std::string()))));
+        in.text = event::trim(LegacyClient::plainText(event.contains("message") ? event["message"] : json(protocol::text(event, "raw_message"))));
         auto match = service->match(in);
         if (!match) return false;
         const auto text = service->render(match->result, variablesForLegacy(&client, &event), match->captures);

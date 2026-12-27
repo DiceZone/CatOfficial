@@ -131,7 +131,7 @@ inline std::string toCq(const json& segments) {
     if (!segments.is_array()) return out;
     for (const auto& seg : segments) {
         if (!seg.is_object()) continue;
-        const auto type = seg.value("type", std::string());
+        const auto type = protocol::text(seg, "type");
         const auto data = seg.contains("data") && seg["data"].is_object() ? seg["data"] : json::object();
         if (type == "text") {
             out += escape(dataText(data.value("text", json(""))), false);

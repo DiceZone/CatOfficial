@@ -201,13 +201,11 @@ public:
         const bool isSend = isSendAction(rawAction);
         const bool multiFrame = isMultiFrameStreamAction(rawAction);
         const auto now = std::chrono::steady_clock::now();
+        bool full = false;
         {
             std::lock_guard lock(pendingMu_);
-            if (pending_.size() >= kMaxPendingActions) {
-                done(failedEnvelope(1200, "上游 OneBot 并发动作数已达上限", useStream));
-                return;
-            }
-            pending_.emplace(internalEcho, Pending{
+            full = pending_.size() >= kMaxPendingActions;
+            if (!full) pending_.emplace(internalEcho, Pending{
                 session,
                 std::move(done),
                 std::move(streamSink),
@@ -218,6 +216,7 @@ public:
                 std::chrono::seconds(std::max(1, timeoutSec))
             });
         }
+        if (full) { done(failedEnvelope(1200, "上游 OneBot 并发动作数已达上限", useStream)); return; }
 
         const json params = rawParams.is_object() ? rawParams : json::object();
         const json req{
@@ -246,7 +245,7 @@ public:
         if (!relayEnabled() || !op.is_object() || op.empty() || !event.is_object()) return;
         handle(".handle_quick_operation", json{{"context", event}, {"operation", op}}, [weak = weak_from_this()](json r) {
             if (auto self = weak.lock(); self && r.value("status", std::string()) != "ok")
-                self->say(LogLevel::warn, "透传快速操作失败：" + r.value("message", std::string()));
+                self->say(LogLevel::warn, "透传快速操作失败：" + protocol::text(r, "message"));
         });
     }
 
@@ -327,8 +326,7 @@ public:
         std::string out;
         if (message.is_array())
             for (const auto& seg : message)
-                if (seg.is_object() && seg.value("type", std::string()) == "text" && seg.contains("data") && seg["data"].is_object())
-                    out += seg["data"].value("text", std::string());
+                if (protocol::text(seg, "type") == "text") out += protocol::text(protocol::object(seg, "data"), "text");
         return out;
     }
 
@@ -589,7 +587,13 @@ private:
             loop->runAfter(5.0, [weak] { if (auto self = weak.lock()) self->connect(); });
     }
 
+    /// 上游内容不可信：字段缺失、为 null 或类型不对都按没有处理，其余异常记日志，不能让它们逃出网络线程（会终止整个进程）。
     void onMessage(const std::string& raw) {
+        try { process(raw); }
+        catch (const std::exception& e) { say(LogLevel::warn, std::string("处理上游消息失败：") + e.what()); }
+    }
+
+    void process(const std::string& raw) {
         const auto parsed = json5::parse(raw);
         if (!parsed || !parsed->is_object()) return;
         const json& j = *parsed;
@@ -625,13 +629,14 @@ private:
         }
 
         // 3a. 官民绑定监听（无论是否开启透传均保持生效）
-        if (postType == "message" && j.value("message_type", std::string()) == "group" && hooks_.onBindMessage) {
+        if (postType == "message" && protocol::text(j, "message_type") == "group" && hooks_.onBindMessage) {
             LegacyMessage m;
             m.botId = config_.id;
             m.groupId = onebot::number(j.value("group_id", json())).value_or(0);
             m.userId = onebot::number(j.value("user_id", json())).value_or(0);
-            m.role = j.contains("sender") && j["sender"].is_object() ? j["sender"].value("role", std::string("member")) : "member";
-            m.text = plainText(j.contains("message") ? j["message"] : json(j.value("raw_message", std::string())));
+            m.role = protocol::text(protocol::object(j, "sender"), "role");
+            if (m.role.empty()) m.role = "member";
+            m.text = plainText(j.contains("message") ? j["message"] : json(protocol::text(j, "raw_message")));
             const auto first = m.text.find_first_not_of(" \t\r\n");
             m.text = first == std::string::npos ? std::string() : m.text.substr(first, m.text.find_last_not_of(" \t\r\n") - first + 1);
             if (m.groupId && m.userId) hooks_.onBindMessage(m);
@@ -663,10 +668,9 @@ private:
             auto it = pending_.find(echoKey);
             if (it == pending_.end()) return;
             Pending& p = it->second;
-            const bool replyIsOk = reply.value("status", std::string()) == "ok";
-            const bool replyIsStream = reply.value("stream", std::string()) == "stream-action";
-            const bool dataIsStreamChunk = reply.contains("data") && reply["data"].is_object()
-                && reply["data"].value("type", std::string()) == "stream";
+            const bool replyIsOk = protocol::text(reply, "status") == "ok";
+            const bool replyIsStream = protocol::text(reply, "stream") == "stream-action";
+            const bool dataIsStreamChunk = protocol::text(protocol::object(reply, "data"), "type") == "stream";
             if (p.multiFrameStream && replyIsOk && replyIsStream && dataIsStreamChunk) {
                 p.lastActivity = std::chrono::steady_clock::now();
                 streamSink = p.streamSink;
@@ -683,18 +687,20 @@ private:
         }
         if (!finished || !finished->done) return;
         json normalized = reply;
-        if (!normalized.contains("status")) {
-            const int rc = normalized.value("retcode", 0);
-            normalized["status"] = rc == 0 ? "ok" : "failed";
+        const auto rc = normalized.contains("retcode") ? onebot::number(normalized["retcode"]) : std::nullopt;
+        if (protocol::text(normalized, "status").empty()) normalized["status"] = rc.value_or(0) == 0 ? "ok" : "failed";
+        const bool ok = protocol::text(normalized, "status") == "ok";
+        normalized["retcode"] = rc.value_or(ok ? 0 : 1200);
+        if (!normalized.contains("message") || !normalized["message"].is_string()) normalized["message"] = "";
+        if (!normalized.contains("wording") || !normalized["wording"].is_string()) normalized["wording"] = normalized["message"];
+        if (protocol::text(normalized, "stream").empty()) normalized["stream"] = finished->useStream ? "stream-action" : "normal-action";
+        if (finished->isSend && ok) ++sent_;
+        // 回应转换失败时也要给下游一个结果，不能让它一直等。
+        try { finished->done(std::move(normalized)); }
+        catch (const std::exception& e) {
+            say(LogLevel::warn, std::string("转换上游回应失败：") + e.what());
+            finished->done(failedEnvelope(1200, "上游 OneBot 的回应格式不正确", finished->useStream));
         }
-        if (!normalized.contains("retcode")) {
-            normalized["retcode"] = normalized.value("status", std::string()) == "ok" ? 0 : 1200;
-        }
-        if (!normalized.contains("message")) normalized["message"] = "";
-        if (!normalized.contains("wording")) normalized["wording"] = normalized.value("message", std::string());
-        if (!normalized.contains("stream")) normalized["stream"] = finished->useStream ? "stream-action" : "normal-action";
-        if (finished->isSend && normalized.value("status", std::string()) == "ok") ++sent_;
-        finished->done(std::move(normalized));
     }
 
     BotConfig config_;

@@ -366,17 +366,31 @@ inline HttpResponseData handleHttpAction(
     const json realEcho = (params.contains("echo") && !params["echo"].is_null()) ? params["echo"] : json(randomEcho());
     const bool useStream = Relay::isStreamAction(action);
 
+    // 透传的 OneBot 机器人在上游的网络线程里送来分片，可能晚于本函数因超时返回：用 closed 挡住之后的分片，
+    // 否则会访问已经释放的局部变量。
+    struct StreamState {
+        std::mutex mu;
+        bool closed = false;
+        std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+    };
+    const auto stream = std::make_shared<StreamState>();
+    const auto closeStream = [stream] { std::lock_guard lock(stream->mu); stream->closed = true; };
+    struct CloseOnExit {
+        const decltype(closeStream)& close;
+        ~CloseOnExit() { close(); }
+    } closeOnExit{closeStream};
     std::string streamBuffer;
-    bool wroteLiveFrames = false;
     Relay::StreamSink streamSink;
     if (useStream) {
-        streamSink = [&](const json& packet) {
+        streamSink = [&, stream](const json& packet) {
+            std::lock_guard lock(stream->mu);
+            if (stream->closed) return;
+            stream->last = std::chrono::steady_clock::now();
             const json frame = Relay::ok(packet, realEcho, true);
             if (sseRouteStreamToEvents && sseBroadcast) {
                 sseBroadcast(frame);
             } else if (streamFrameWriter) {
                 streamFrameWriter(dumpJson(frame) + "\r\n\r\n");
-                wroteLiveFrames = true;
             } else {
                 streamBuffer += dumpJson(frame) + "\r\n\r\n";
             }
@@ -389,8 +403,20 @@ inline HttpResponseData handleHttpAction(
         try { promise->set_value(std::move(response)); } catch (...) {}
     }, std::move(streamSink));
 
+    // 流式动作只要还在送分片就继续等，超过 90 秒没有新分片才算超时。
+    const auto finished = [&] {
+        for (;;) {
+            std::chrono::steady_clock::time_point deadline;
+            { std::lock_guard lock(stream->mu); deadline = stream->last + std::chrono::seconds(90); }
+            if (future.wait_until(deadline) == std::future_status::ready) return true;
+            std::lock_guard lock(stream->mu);
+            if (std::chrono::steady_clock::now() >= stream->last + std::chrono::seconds(90)) return false;
+        }
+    }();
+    closeStream();
+
     json response;
-    if (future.wait_for(std::chrono::seconds(90)) != std::future_status::ready) {
+    if (!finished) {
         response = Relay::failed(200, "动作超时", realEcho, useStream);
     } else {
         response = future.get();

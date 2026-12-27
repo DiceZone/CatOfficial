@@ -45,7 +45,7 @@ struct ReplyRule {
     std::vector<int> weights;           // 与 results 一一对应；缺省为 1
     std::string format = "plain";       // plain / markdown
     std::string scope = "all";          // all / group / private
-    std::vector<std::string> bots;      // 空 = 全部官方机器人
+    std::vector<std::string> bots;      // 空 = 全部官方机器人与开启透传的 OneBot 机器人
     int prob = 100;                     // 触发概率 0–100
     int cooldownSec = 0;
     bool passThrough = false;           // 回复后仍把消息转给 OneBot 应用
