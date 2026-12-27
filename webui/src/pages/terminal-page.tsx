@@ -21,6 +21,7 @@ import { PageHeader } from '@/components/page-header';
 import { ExposedWarning } from '@/components/exposed-warning';
 import { useStyledDialog } from '@/components/styled-dialog';
 import { apiClient, useToast } from '@/lib/bdc-compat';
+import { fillViewport } from '@/lib/fill-viewport';
 import { Plus, RefreshCw, TerminalSquare, X } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -61,8 +62,6 @@ export function TerminalPage() {
   const [newLabel, setNewLabel] = useState("");
 
   const holder = useRef<HTMLDivElement | null>(null);
-  //: 标签条换行会把终端整体往下推，高度得跟着重算
-  const strip = useRef<HTMLDivElement | null>(null);
   const term = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
   //: 读到哪儿了。放 ref 不放 state——每次轮询都变，进 state 会把组件刷爆。
@@ -108,47 +107,26 @@ export function TerminalPage() {
     term.current = instance;
     fit.current = fitAddon;
 
-    // 撑到视口底部，重排，然后把新尺寸告诉后端。
+    // 撑到页面底部，重排，然后把新尺寸告诉后端。
     //
     // 高度量出来而不是写死：上面加一行标题、标签条换一次行，写死的像素值
     // 就不对了。只在本地 fit 也不够——shell 那边还按旧的行列数排版，htop
     // 这类全屏程序会被裁掉下半截，而那正是开终端要跑的东西。
-    let timer = 0;
-    const relayout = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        const box = holder.current;
-        if (!box) return;
-        const top = box.getBoundingClientRect().top;
-        //: 底部留一点，别让终端正好顶到窗口边缘
-        const wanted = Math.max(320, Math.round(window.innerHeight - top - 28));
-        if (Math.abs(box.clientHeight - wanted) > 2) {
-          box.style.height = `${wanted}px`;
-        }
-        try {
-          fitAddon.fit();
-        } catch {
-          return; // 容器还没布好局，下次再说
-        }
-        const dims = fitAddon.proposeDimensions();
-        const current = activeRef.current;
-        if (dims && current) {
-          void apiClient.post("/api/webui/terminal/resize", { session_id: current.id, cols: dims.cols, rows: dims.rows })
-            .catch(() => { /* 调不动不影响用 */ });
-        }
-      }, 120);
-    };
-
-    // 观察标签条而不是终端本身：终端的高度是这里改的，观察它会自己触发自己。
-    // 标签条换行（加标签、侧边栏收起）会把终端往下推，正是要接住的那一类变化。
-    const observer = new ResizeObserver(relayout);
-    if (strip.current) observer.observe(strip.current);
-    window.addEventListener("resize", relayout);
-    relayout();
+    const stop = fillViewport(holder.current, () => {
+      try {
+        fitAddon.fit();
+      } catch {
+        return; // 容器还没布好局，下次再说
+      }
+      const dims = fitAddon.proposeDimensions();
+      const current = activeRef.current;
+      if (dims && current) {
+        void apiClient.post("/api/webui/terminal/resize", { session_id: current.id, cols: dims.cols, rows: dims.rows })
+          .catch(() => { /* 调不动不影响用 */ });
+      }
+    });
     return () => {
-      window.clearTimeout(timer);
-      observer.disconnect();
-      window.removeEventListener("resize", relayout);
+      stop();
       instance.dispose();
       term.current = null;
     };
@@ -262,7 +240,7 @@ export function TerminalPage() {
       {exposed && <ExposedWarning />}
       <div className="space-y-3">
         {/* 标签栏 */}
-        <div ref={strip} className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {tabs.map((tab) => (
             <div
               key={tab.id}

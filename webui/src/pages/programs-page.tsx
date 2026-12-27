@@ -33,6 +33,7 @@ import { Field, Toggle, digits } from '@/components/form';
 import { useStyledDialog } from '@/components/styled-dialog';
 import { apiClient, formatDateTime, useToast } from '@/lib/bdc-compat';
 import { cn } from '@/lib/utils';
+import { fillViewport } from '@/lib/fill-viewport';
 import { uploadWithProgress } from '@/lib/upload';
 import { decodeChunk, encodeKeys } from '@/pages/terminal-page';
 
@@ -308,27 +309,15 @@ function ProgramConsole({ programId, running }: { programId: string; running: bo
     instance.open(holder.current);
     term.current = instance;
     fit.current = fitAddon;
-    let timer = 0;
-    const relayout = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(() => {
-        const box = holder.current;
-        if (!box) return;
-        const top = box.getBoundingClientRect().top;
-        const wanted = Math.max(320, Math.round(window.innerHeight - top - 44));
-        if (Math.abs(box.clientHeight - wanted) > 2) box.style.height = `${wanted}px`;
-        try { fitAddon.fit(); } catch { return; }
-        const dims = fitAddon.proposeDimensions();
-        if (dims && idRef.current) {
-          void apiClient.post('/api/webui/programs/resize', { id: idRef.current, cols: dims.cols, rows: dims.rows }).catch(() => {});
-        }
-      }, 120);
-    };
-    window.addEventListener('resize', relayout);
-    relayout();
+    const stop = fillViewport(holder.current, () => {
+      try { fitAddon.fit(); } catch { return; }
+      const dims = fitAddon.proposeDimensions();
+      if (dims && idRef.current) {
+        void apiClient.post('/api/webui/programs/resize', { id: idRef.current, cols: dims.cols, rows: dims.rows }).catch(() => {});
+      }
+    });
     return () => {
-      window.clearTimeout(timer);
-      window.removeEventListener('resize', relayout);
+      stop();
       instance.dispose();
       term.current = null;
     };
