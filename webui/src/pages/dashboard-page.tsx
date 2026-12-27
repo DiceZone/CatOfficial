@@ -1,4 +1,5 @@
 import type React from 'react';
+import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowLeftRight, Boxes, Clock, Globe, Plug, Radio, Send, Server, User, Users } from 'lucide-react';
@@ -23,11 +24,23 @@ function useDuration() {
   };
 }
 
+/**
+ * 数值在卡片里放不下时缩小字号，最多缩到一半；仍然放不下时在“/”之后换行，两行合起来与原来的一行同高。
+ * 宽度按 Inter 的等宽数字与标点估算，单位为字高。
+ */
+function FitValue({ text }: { text: string }) {
+  const width = [...text].reduce((sum, char) => sum + (/\d/.test(char) ? 0.62 : 0.32), 0);
+  const [first, ...rest] = text.split('/');
+  return <span className="inline-block leading-[1.1]" style={{ fontSize: `clamp(max(.5em, 12px), calc(100cqi / ${width.toFixed(2)}), 1em)` }}>
+    {first}{rest.map((part, index) => <Fragment key={index}>/<wbr />{part}</Fragment>)}
+  </span>;
+}
+
 function Metric({ icon: Icon, label, value }: { icon: React.ComponentType<{ className?: string }>; label: string; value: React.ReactNode }) {
   return (
     <Card className="v2-metric">
       <div className="flex items-center gap-2 text-xs font-medium text-muted-foreground"><Icon className="h-4 w-4" />{label}</div>
-      <div className="v2-metric-value mt-2">{value}</div>
+      <div className="v2-metric-value mt-2 @container">{typeof value === 'string' ? <FitValue text={value} /> : value}</div>
     </Card>
   );
 }
