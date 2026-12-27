@@ -558,7 +558,7 @@ export function ChatPage() {
       </nav>
 
       {/* 会话列表 */}
-      <aside className={cn('flex w-full shrink-0 flex-col border-r md:w-72', current && 'hidden md:flex')}>
+      <aside className={cn('flex min-w-0 flex-1 flex-col border-r md:w-72 md:flex-none', current && 'hidden md:flex')}>
         {officials.length === 0
           ? <p className="p-6 text-sm text-muted-foreground">{t('materials.no_bot_hint')}</p>
           : <ConversationList items={list} selected={current?.peer ?? ''} onSelect={setCurrent} />}
