@@ -2,11 +2,14 @@
 
 #include "../app/bind.h"
 #include "../app/config.h"
+#include "../app/json5.h"
 #include "../app/onebot.h"
 #include "../app/options.h"
 #include "../app/relay.h"
 #include "../app/replies.h"
+#include "../app/server.h"
 #include "../app/store.h"
+#include "../app/stream.h"
 #include "../app/update/update_service.h"
 #include "../app/platform/update_schedule.h"
 #include "../app/platform/instance_guard.h"
@@ -1019,6 +1022,698 @@ TEST(InteractiveShellSurvivesInput) {
     if (!aliveAfterInput || seen.find("shell-alive-check") == std::string::npos) std::cout << "  shell output: " << seen.substr(0, 400) << "\n";
     CHECK(aliveAfterInput);
     CHECK(seen.find("shell-alive-check") != std::string::npos);
+}
+
+// ── NapCat OneBot v11 1:1 Parity Tests ──────────────────────
+
+TEST(NapCatCqFixturesDecodeAndEncode) {
+    // 全部 12 组 decode 基准（OneBot11-Acceptance/fixtures.json）
+    CHECK_EQ(onebot::parseCq(""), json::array());
+    CHECK_EQ(onebot::parseCq("a&#91;b&#93;[CQ:at,qq=123]x&amp;y"),
+             json::parse(R"([{"type":"text","data":{"text":"a[b]"}},{"type":"at","data":{"qq":"123"}},{"type":"text","data":{"text":"x&y"}}])"));
+    CHECK_EQ(onebot::parseCq("a,b[CQ:face,id=4][CQ:at,qq=all]"),
+             json::parse(R"([{"type":"text","data":{"text":"a,b"}},{"type":"face","data":{"id":"4"}},{"type":"at","data":{"qq":"all"}}])"));
+    CHECK_EQ(onebot::parseCq("[CQ:json,data=a=b&#44;c&amp;#91;]"),
+             json::parse(R"([{"type":"json","data":{"data":"a=b,c&#91;"}}])"));
+    CHECK_EQ(onebot::parseCq("坏[CQ:bad,key]段[CQ:at,qq=42]"),
+             json::parse(R"([{"type":"text","data":{"text":"坏[CQ:bad,key]段"}},{"type":"at","data":{"qq":"42"}}])"));
+    CHECK_EQ(onebot::parseCq("[CQ:x,empty=,a=1,a=2]"),
+             json::parse(R"([{"type":"x","data":{"empty":"","a":"2"}}])"));
+    CHECK_EQ(onebot::parseCq("[CQ:bad-name,k=0]"),
+             json::parse(R"([{"type":"text","data":{"text":"[CQ:bad-name,k=0]"}}])"));
+    CHECK_EQ(onebot::parseCq("x[CQ:incomplete"),
+             json::parse(R"([{"type":"text","data":{"text":"x[CQ:incomplete"}}])"));
+    CHECK_EQ(onebot::parseCq(" &#44; "),
+             json::parse(R"([{"type":"text","data":{"text":" , "}}])"));
+    CHECK_EQ(onebot::parseCq("[CQ:bad,]ok[CQ:image,file=https://domain.invalid/test?a=1&#44;2]"),
+             json::parse(R"([{"type":"text","data":{"text":"[CQ:bad,]ok"}},{"type":"image","data":{"file":"https://domain.invalid/test?a=1,2"}}])"));
+    CHECK_EQ(onebot::parseCq("a[CQ:unknown,中文=值]b[CQ:face,id=3]"),
+             json::parse(R"([{"type":"text","data":{"text":"a[CQ:unknown,中文=值]b"}},{"type":"face","data":{"id":"3"}}])"));
+    CHECK_EQ(onebot::parseCq("a&amp;#91;b&amp;amp;"),
+             json::parse(R"([{"type":"text","data":{"text":"a&#91;b&amp;"}}])"));
+
+    // 全部 5 组 encode 基准
+    CHECK_EQ(onebot::toCq(json::parse(R"([{"type":"text","data":{"text":"<x>语句&[]=,"}}])")),
+             std::string("<x>语句&amp;&#91;&#93;=,"));
+    CHECK_EQ(onebot::toCq(json::parse(R"([{"type":"at","data":{"qq":"all"}}])")),
+             std::string("[CQ:at,qq=all]"));
+    CHECK_EQ(onebot::toCq(json::parse(R"([{"type":"image","data":{"file":"a,b[c]&d","no":null,"sub_type":0}}])")),
+             std::string("[CQ:image,file=a&#44;b&#91;c&#93;&amp;d,sub_type=0]"));
+    CHECK_EQ(onebot::toCq(json::parse(R"([{"type":"test","data":{"a":false,"b":"","c":0}}])")),
+             std::string("[CQ:test,a=false,c=0]"));
+    CHECK_EQ(onebot::toCq(json::parse(R"([{"type":"json","data":{"data":{"a":"[b]","c":"&"}}}])")),
+             std::string(R"([CQ:json,data={"a":"&#91;b&#93;"&#44;"c":"&amp;"}])"));
+}
+
+TEST(Json5ParserHandlesExtendedSyntaxAndRejectsMalformed) {
+    const auto parsed = json5::parse(R"(
+        // line comment
+        {
+          unquoted_key: 'single \'quoted\'',
+          /* block comment */
+          hex: 0x1A,
+          negHex: -0x10,
+          plusNum: +42,
+          leadDot: .5,
+          trailDot: 5.,
+          arr: [1, 2, 3,],
+          uni: '\x41\u4E2D',
+        }
+    )");
+    CHECK(parsed.has_value());
+    CHECK(parsed->is_object());
+    CHECK_EQ((*parsed)["unquoted_key"].get<std::string>(), std::string("single 'quoted'"));
+    CHECK_EQ((*parsed)["hex"].get<int64_t>(), int64_t(26));
+    CHECK_EQ((*parsed)["negHex"].get<int64_t>(), int64_t(-16));
+    CHECK_EQ((*parsed)["plusNum"].get<int64_t>(), int64_t(42));
+    CHECK_EQ((*parsed)["leadDot"].get<double>(), 0.5);
+    CHECK_EQ((*parsed)["trailDot"].get<double>(), 5.0);
+    CHECK_EQ((*parsed)["arr"].size(), std::size_t(3));
+    CHECK_EQ((*parsed)["uni"].get<std::string>(), std::string("A中"));
+    CHECK(!json5::parse("{unclosed: 1").has_value());
+    CHECK(!json5::parse("/* unterminated").has_value());
+    CHECK(!json5::parse("{a: 01}").has_value());
+    CHECK(!json5::parse("{a: 1} trailing").has_value());
+}
+
+TEST(NapCatResponseEnvelopesSuffixesAndWsMapping) {
+    // 响应包结构与 void 省略 data
+    const auto v = Relay::okVoid();
+    CHECK_EQ(v["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(v["retcode"].get<int>(), 0);
+    CHECK(!v.contains("data"));
+    CHECK_EQ(v["message"].get<std::string>(), std::string(""));
+    CHECK_EQ(v["wording"].get<std::string>(), std::string(""));
+    CHECK(v["echo"].is_null());
+    CHECK_EQ(v["stream"].get<std::string>(), std::string("normal-action"));
+
+    const auto se = Relay::failed(1200, "boom", "e1", true);
+    CHECK_EQ(se["stream"].get<std::string>(), std::string("stream-action"));
+    CHECK_EQ(se["data"], json({{"type", "error"}, {"data_type", "error"}}));
+
+    // 后缀剥离：至多剥离一次，拒绝复合后缀
+    CHECK_EQ(Relay::stripActionSuffix("get_status_async"), std::string("get_status"));
+    CHECK_EQ(Relay::stripActionSuffix("get_status_rate_limited"), std::string("get_status"));
+    CHECK_EQ(Relay::stripActionSuffix("get_status_async_rate_limited"), std::string("get_status_async"));
+
+    auto db = std::make_shared<Store>(":memory:");
+    BotConfig cfg; cfg.id = "a";
+    Config config; config.bots = {cfg};
+    auto hub = std::make_shared<Hub>(config, db, nullptr);
+    hub->init();
+    hub->start();
+    hub->relay("a")->bot()->setIdentityForTest("BOT", "10001");
+    ConnectionConfig conn; conn.id = "ws"; conn.bots = {"a"};
+
+    auto callWs = [&](const std::string& raw) {
+        std::vector<json> frames;
+        dispatchAction(hub, conn, 10001, raw, [&](const std::string& s) { frames.push_back(json::parse(s)); });
+        return frames;
+    };
+
+    // 非法 JSON5 -> 1400 / echo: null
+    auto bad = callWs("{invalid");
+    CHECK_EQ(bad.size(), std::size_t(1));
+    CHECK_EQ(bad[0]["retcode"].get<int>(), 1400);
+    CHECK(bad[0]["echo"].is_null());
+    CHECK(bad[0]["data"].is_null());
+
+    // 未知动作与复合后缀 -> 1404，保留原始 echo（含 false 与缺省 null）
+    auto unk1 = callWs(R"({action: 'not_registered', echo: false})");
+    CHECK_EQ(unk1[0]["retcode"].get<int>(), 1404);
+    CHECK_EQ(unk1[0]["echo"], json(false));
+    auto unk2 = callWs(R"({action: 'get_status_async_rate_limited'})");
+    CHECK_EQ(unk2[0]["retcode"].get<int>(), 1404);
+    CHECK(unk2[0]["echo"].is_null());
+
+    // 已知动作参数校验失败 -> 1400，省略 echo 时为空串 ""
+    auto inv = callWs(R"({action: 'set_group_ban', params: {group_id: 1, user_id: 2, duration: -5}})");
+    CHECK_EQ(inv[0]["retcode"].get<int>(), 1400);
+    CHECK_EQ(inv[0]["echo"], json(""));
+
+    // 已知动作运行时错误 -> 1200，保留 echo: 0
+    auto rterr = callWs(R"({action: 'get_msg', params: {message_id: 99999}, echo: 0})");
+    CHECK_EQ(rterr[0]["retcode"].get<int>(), 1200);
+    CHECK_EQ(rterr[0]["echo"], json(0));
+
+    // 单后缀 + JSON5 帧 + 复杂 echo
+    auto st = callWs(R"(/* comment */ {action: 'get_status_rate_limited', echo: {id: [1, false]}})");
+    CHECK_EQ(st[0]["retcode"].get<int>(), 0);
+    CHECK_EQ(st[0]["echo"], json({{"id", {1, false}}}));
+    CHECK_EQ(st[0]["data"]["stat"], json::object());
+    CHECK_EQ(st[0]["stream"].get<std::string>(), std::string("normal-action"));
+
+    hub->stop();
+}
+
+TEST(NapCatHttpTransportCorsAuthQueryOverrideAndStatusCodes) {
+    auto db = std::make_shared<Store>(":memory:");
+    BotConfig cfg; cfg.id = "a";
+    Config config; config.bots = {cfg};
+    auto hub = std::make_shared<Hub>(config, db, nullptr);
+    hub->init();
+    hub->start();
+    hub->relay("a")->bot()->setIdentityForTest("BOT", "10001");
+    ConnectionConfig conn; conn.id = "http"; conn.type = "http_server"; conn.token = "secret123"; conn.bots = {"a"};
+
+    // OPTIONS 预检 -> 204 + CORS
+    HttpRequestData optReq{"OPTIONS", "/get_status", {}, ""};
+    const auto optRes = handleHttpAction(hub, conn, optReq);
+    CHECK_EQ(optRes.status, 204);
+    CHECK_EQ(optRes.headers.at("Access-Control-Allow-Origin"), std::string("*"));
+    CHECK_EQ(optRes.headers.at("Access-Control-Allow-Methods"), std::string("GET, POST, OPTIONS"));
+
+    // 鉴权：缺失 401，错误 403，非空查询参数 access_token 优先于 Authorization 头
+    CHECK_EQ(handleHttpAction(hub, conn, {"GET", "/get_status", {}, ""}).status, 401);
+    const auto badAuth = handleHttpAction(hub, conn, {"GET", "/get_status", {{"authorization", "Bearer wrong"}}, ""});
+    CHECK_EQ(badAuth.status, 403);
+    CHECK_EQ(json::parse(badAuth.body)["message"].get<std::string>(), std::string("token verify failed!"));
+    // 查询参数正确、头错误 -> 应放行
+    CHECK_EQ(handleHttpAction(hub, conn, {"GET", "/get_status?access_token=secret123", {{"authorization", "Bearer wrong"}}, ""}).status, 200);
+    // 查询参数错误、头正确 -> 应拒绝 403
+    CHECK_EQ(handleHttpAction(hub, conn, {"GET", "/get_status?access_token=wrong", {{"authorization", "Bearer secret123"}}, ""}).status, 403);
+    // Token 前缀与裸令牌均支持
+    CHECK_EQ(handleHttpAction(hub, conn, {"GET", "/get_status", {{"authorization", "Token secret123"}}, ""}).status, 200);
+    CHECK_EQ(handleHttpAction(hub, conn, {"GET", "/get_status", {{"authorization", "secret123"}}, ""}).status, 200);
+
+    // 根路径 / 健康检查
+    const auto rootRes = handleHttpAction(hub, conn, {"GET", "/?access_token=secret123", {}, ""});
+    CHECK_EQ(rootRes.status, 200);
+    const auto rootJson = json::parse(rootRes.body);
+    CHECK_EQ(rootJson["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(rootJson["retcode"].get<int>(), 0);
+    CHECK_EQ(rootJson["data"], json::object());
+    CHECK_EQ(rootJson["message"].get<std::string>(), std::string("NapCat4 Is Running"));
+    CHECK(rootJson["echo"].is_null());
+
+    // 未知动作 -> HTTP 200, retcode 200, 自动生成 11 位 base-36 echo
+    const auto unkRes = handleHttpAction(hub, conn, {"POST", "/not_registered?access_token=secret123", {}, "{}"});
+    CHECK_EQ(unkRes.status, 200);
+    const auto unkJson = json::parse(unkRes.body);
+    CHECK_EQ(unkJson["retcode"].get<int>(), 200);
+    CHECK(unkJson["echo"].is_string());
+    CHECK_EQ(unkJson["echo"].get<std::string>().size(), std::size_t(11));
+
+    // 参数校验失败 -> HTTP 200, retcode 400, echo: null, data: null, normal-action
+    const auto valRes = handleHttpAction(hub, conn, {"POST", "/set_group_ban?access_token=secret123", {},
+        R"({group_id: 1, user_id: 2, duration: -1, echo: 'keep'})"});
+    CHECK_EQ(valRes.status, 200);
+    const auto valJson = json::parse(valRes.body);
+    CHECK_EQ(valJson["retcode"].get<int>(), 400);
+    CHECK(valJson["echo"].is_null());
+    CHECK(valJson["data"].is_null());
+    CHECK_EQ(valJson["stream"].get<std::string>(), std::string("normal-action"));
+
+    // 运行时错误 -> HTTP 200, retcode 200, 保留 echo: 0
+    const auto rtRes = handleHttpAction(hub, conn, {"POST", "/get_msg?access_token=secret123", {},
+        R"({message_id: 99999, echo: 0})"});
+    CHECK_EQ(rtRes.status, 200);
+    const auto rtJson = json::parse(rtRes.body);
+    CHECK_EQ(rtJson["retcode"].get<int>(), 200);
+    CHECK_EQ(rtJson["echo"], json(0));
+
+    // POST 时 URL 查询参数覆盖同名 JSON5 请求体字段
+    const auto ovRes = handleHttpAction(hub, conn, {"POST", "/get_status?access_token=secret123&echo=from_query", {},
+        R"({echo: 'from_body',})"});
+    CHECK_EQ(ovRes.status, 200);
+    CHECK_EQ(json::parse(ovRes.body)["echo"].get<std::string>(), std::string("from_query"));
+
+    hub->stop();
+}
+
+TEST(NapCatLiveHttpAndSseStreaming) {
+    auto db = std::make_shared<Store>(":memory:");
+    BotConfig cfg; cfg.id = "a";
+    Config config; config.bots = {cfg};
+    auto hub = std::make_shared<Hub>(config, db, nullptr);
+    hub->init();
+    hub->start();
+    auto relay = hub->relay("a");
+    relay->bot()->setIdentityForTest("BOT", "10001");
+
+    ConnectionConfig conn;
+    conn.id = "sse1";
+    conn.type = "http_server";
+    conn.host = "127.0.0.1";
+    conn.port = 0; // OS 自动分配空闲端口
+    conn.bots = {"a"};
+    auto listener = std::make_shared<HttpListener>(hub, conn);
+    std::string err;
+    CHECK(listener->start(err));
+    const uint16_t port = listener->boundPort();
+    CHECK(port > 0);
+
+    auto connectLocal = [port]() {
+#ifdef _WIN32
+        SOCKET fd = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (fd == INVALID_SOCKET) return fd;
+        sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(port);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) { ::closesocket(fd); return INVALID_SOCKET; }
+        return fd;
+#else
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) return -1;
+        sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_port = htons(port);
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) { ::close(fd); return -1; }
+        return fd;
+#endif
+    };
+    auto closeLocal = [](auto fd) {
+#ifdef _WIN32
+        ::closesocket(fd);
+#else
+        ::close(fd);
+#endif
+    };
+    auto waitReadable = [](auto fd, int ms) {
+#ifdef _WIN32
+        WSAPOLLFD pfd{fd, POLLIN, 0};
+        return ::WSAPoll(&pfd, 1, ms) > 0;
+#else
+        pollfd pfd{fd, POLLIN, 0};
+        return ::poll(&pfd, 1, ms) > 0;
+#endif
+    };
+    auto validSock = [](auto fd) {
+#ifdef _WIN32
+        return fd != INVALID_SOCKET;
+#else
+        return fd >= 0;
+#endif
+    };
+
+    // 1. 真实 TCP 连接 GET /_events 验证实时 SSE 推送
+    const auto sseFd = connectLocal();
+    CHECK(validSock(sseFd));
+    if (validSock(sseFd)) {
+        const std::string req = "GET /_events HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+        ::send(sseFd, req.data(), static_cast<int>(req.size()), 0);
+        std::string headBuf;
+        char buf[4096];
+        for (int tries = 0; tries < 30 && headBuf.find("\r\n\r\n") == std::string::npos; ++tries) {
+            if (waitReadable(sseFd, 100)) {
+                const auto n = ::recv(sseFd, buf, sizeof(buf), 0);
+                if (n <= 0) break;
+                headBuf.append(buf, static_cast<std::size_t>(n));
+            }
+        }
+        CHECK(headBuf.find("text/event-stream") != std::string::npos);
+        CHECK(headBuf.find("no-cache") != std::string::npos);
+
+        // 等待服务端挂载 sink 后投递消息事件，确认实时收到 data: {...}\n\n
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        relay->bot()->dispatch("C2C_MESSAGE_CREATE",
+            json{{"id", "sse_m1"}, {"content", "hello sse"}, {"author", {{"user_openid", "SSEU"}}}}, "sse_ev1");
+
+        std::string eventBuf = headBuf.substr(headBuf.find("\r\n\r\n") + 4);
+        for (int tries = 0; tries < 30 && eventBuf.find("\n\n") == std::string::npos; ++tries) {
+            if (waitReadable(sseFd, 100)) {
+                const auto n = ::recv(sseFd, buf, sizeof(buf), 0);
+                if (n <= 0) break;
+                eventBuf.append(buf, static_cast<std::size_t>(n));
+            }
+        }
+        CHECK(eventBuf.rfind("data: ", 0) == 0);
+        const auto nl = eventBuf.find("\n\n");
+        CHECK(nl != std::string::npos);
+        if (nl != std::string::npos) {
+            const auto ev = json::parse(eventBuf.substr(6, nl - 6));
+            CHECK_EQ(ev["post_type"].get<std::string>(), std::string("message"));
+            CHECK_EQ(ev["raw_message"].get<std::string>(), std::string("hello sse"));
+        }
+        closeLocal(sseFd);
+    }
+
+    // 2. 真实 TCP 请求 POST /test_download_stream 验证 \r\n\r\n 流式帧
+    const auto stFd = connectLocal();
+    CHECK(validSock(stFd));
+    if (validSock(stFd)) {
+        const std::string body = R"({echo: 'st1'})";
+        const std::string req = "POST /test_download_stream HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: "
+            + std::to_string(body.size()) + "\r\n\r\n" + body;
+        ::send(stFd, req.data(), static_cast<int>(req.size()), 0);
+        std::string resp;
+        char buf[4096];
+        for (int tries = 0; tries < 50; ++tries) {
+            if (!waitReadable(stFd, 100)) continue;
+            const auto n = ::recv(stFd, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            resp.append(buf, static_cast<std::size_t>(n));
+        }
+        closeLocal(stFd);
+        const auto sep = resp.find("\r\n\r\n");
+        CHECK(sep != std::string::npos);
+        if (sep != std::string::npos) {
+            std::string streamBody = resp.substr(sep + 4);
+            std::vector<json> packets;
+            std::size_t pos = 0;
+            while (pos < streamBody.size()) {
+                const auto end = streamBody.find("\r\n\r\n", pos);
+                if (end == std::string::npos) break;
+                const auto chunk = streamBody.substr(pos, end - pos);
+                if (!chunk.empty()) packets.push_back(json::parse(chunk));
+                pos = end + 4;
+            }
+            CHECK_EQ(packets.size(), std::size_t(11)); // 10 个 data_chunk + 1 个 data_complete
+            if (packets.size() == 11) {
+                CHECK_EQ(packets[0]["stream"].get<std::string>(), std::string("stream-action"));
+                CHECK_EQ(packets[0]["data"]["data"].get<std::string>(), std::string("Index-> 1"));
+                CHECK_EQ(packets[9]["data"]["data"].get<std::string>(), std::string("Index-> 10"));
+                CHECK_EQ(packets[10]["data"]["data_type"].get<std::string>(), std::string("data_complete"));
+                CHECK_EQ(packets[10]["echo"].get<std::string>(), std::string("st1"));
+            }
+        }
+    }
+
+    listener->stop();
+    hub->stop();
+}
+
+TEST(NapCatStreamActionsUploadDownloadImageRecordAndClean) {
+    auto store = std::make_shared<Store>(":memory:");
+    BotConfig cfg; cfg.id = "stream_bot";
+    Relay::Hooks hooks;
+    auto relay = std::make_shared<Relay>(cfg, store, nullptr, hooks);
+    relay->init();
+    relay->bot()->setIdentityForTest("BOT", "10001");
+
+    auto call = [&](const std::string& action, const json& params, std::vector<json>* frames = nullptr) {
+        json out;
+        relay->handle(action, params, [&](json r) { out = std::move(r); },
+            [frames](const json& pkt) { if (frames) frames->push_back(pkt); });
+        return out;
+    };
+
+    // 1. upload_file_stream：分块、重复块、verify_only、SHA-256 校验、文件名清理
+    const std::string payload = "Hello NapCat Stream World!";
+    const std::string c0 = payload.substr(0, 12);
+    const std::string c1 = payload.substr(12);
+    const std::string sha = stream::sha256Hex(payload);
+
+    auto r0 = call("upload_file_stream", {{"stream_id", "s1"}, {"chunk_index", 0}, {"total_chunks", 2},
+        {"file_size", static_cast<int64_t>(payload.size())}, {"expected_sha256", sha},
+        {"filename", "../../evil/demo.txt"}, {"chunk_data", stream::base64Encode(c0)}});
+    CHECK_EQ(r0["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(r0["stream"].get<std::string>(), std::string("stream-action"));
+    CHECK_EQ(r0["data"]["status"].get<std::string>(), std::string("chunk_received"));
+    CHECK_EQ(r0["data"]["received_chunks"].get<int>(), 1);
+
+    // 重复块不重复计数
+    auto dup = call("upload_file_stream", {{"stream_id", "s1"}, {"chunk_index", 0}, {"chunk_data", stream::base64Encode(c0)}});
+    CHECK_EQ(dup["data"]["received_chunks"].get<int>(), 1);
+
+    // verify_only
+    auto ver = call("upload_file_stream", {{"stream_id", "s1"}, {"verify_only", true}});
+    CHECK_EQ(ver["data"]["status"].get<std::string>(), std::string("file_created"));
+
+    auto r1 = call("upload_file_stream", {{"stream_id", "s1"}, {"chunk_index", 1}, {"chunk_data", stream::base64Encode(c1)}});
+    CHECK_EQ(r1["data"]["received_chunks"].get<int>(), 2);
+
+    auto fin = call("upload_file_stream", {{"stream_id", "s1"}, {"is_complete", true}});
+    CHECK_EQ(fin["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(fin["data"]["status"].get<std::string>(), std::string("file_complete"));
+    CHECK_EQ(fin["data"]["sha256"].get<std::string>(), sha);
+    CHECK_EQ(fin["data"]["file_size"].get<int64_t>(), static_cast<int64_t>(payload.size()));
+    const std::string uploadedPath = fin["data"]["file_path"].get<std::string>();
+    CHECK(uploadedPath.find("..") == std::string::npos);
+
+    // SHA-256 不匹配失败
+    call("upload_file_stream", {{"stream_id", "badsha"}, {"chunk_index", 0}, {"total_chunks", 1},
+        {"file_size", 3}, {"expected_sha256", std::string(64, '0')}, {"chunk_data", stream::base64Encode("abc")}});
+    auto badFin = call("upload_file_stream", {{"stream_id", "badsha"}, {"is_complete", true}});
+    CHECK_EQ(badFin["status"].get<std::string>(), std::string("failed"));
+    CHECK_EQ(badFin["data"], json({{"type", "error"}, {"data_type", "error"}}));
+
+    // reset
+    auto rst = call("upload_file_stream", {{"stream_id", "badsha"}, {"reset", true}});
+    CHECK_EQ(rst["status"].get<std::string>(), std::string("failed"));
+
+    // 2. download_file_stream：按 chunk_size=10 分块还原完整内容
+    std::vector<json> dlFrames;
+    auto dl = call("download_file_stream", {{"file", "demo.txt"}, {"chunk_size", 10}}, &dlFrames);
+    CHECK_EQ(dl["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(dl["data"]["data_type"].get<std::string>(), std::string("file_complete"));
+    CHECK_EQ(dl["data"]["total_chunks"].get<int>(), 3);
+    CHECK_EQ(dlFrames.size(), std::size_t(4)); // file_info + 3 chunks
+    CHECK_EQ(dlFrames[0]["data_type"].get<std::string>(), std::string("file_info"));
+    std::string rebuilt;
+    for (std::size_t i = 1; i < dlFrames.size(); ++i) rebuilt += stream::base64Decode(dlFrames[i]["data"].get<std::string>());
+    CHECK_EQ(rebuilt, payload);
+
+    // 3. download_file_image_stream：解析 PNG 12x34 宽高
+    const auto pngPath = relay->streamManager().tempDir() / "test.png";
+    {
+        const unsigned char pngHdr[24] = {
+            0x89,'P','N','G',0x0D,0x0A,0x1A,0x0A,
+            0,0,0,13,'I','H','D','R',
+            0,0,0,12, 0,0,0,34
+        };
+        std::ofstream out(pngPath, std::ios::binary);
+        out.write(reinterpret_cast<const char*>(pngHdr), sizeof(pngHdr));
+    }
+    std::vector<json> imgFrames;
+    auto imgRes = call("download_file_image_stream", {{"file", "test.png"}}, &imgFrames);
+    CHECK_EQ(imgRes["status"].get<std::string>(), std::string("ok"));
+    CHECK(imgFrames.size() >= 2);
+    CHECK_EQ(imgFrames[0]["width"].get<int>(), 12);
+    CHECK_EQ(imgFrames[0]["height"].get<int>(), 34);
+
+    // 4. download_file_record_stream：合法与非法 out_format
+    std::vector<json> recFrames;
+    auto recOk = call("download_file_record_stream", {{"file", "demo.txt"}, {"out_format", "mp3"}}, &recFrames);
+    CHECK_EQ(recOk["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(recFrames[0]["out_format"].get<std::string>(), std::string("mp3"));
+    auto recBad = call("download_file_record_stream", {{"file", "demo.txt"}, {"out_format", "exe"}});
+    CHECK_EQ(recBad["status"].get<std::string>(), std::string("failed"));
+
+    // 5. test_download_stream：正常与触发错误
+    std::vector<json> tdFrames;
+    auto tdOk = call("test_download_stream", {{"error", false}}, &tdFrames);
+    CHECK_EQ(tdFrames.size(), std::size_t(10));
+    CHECK_EQ(tdOk["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(tdOk["data"]["data_type"].get<std::string>(), std::string("data_complete"));
+    std::vector<json> tdErrFrames;
+    auto tdErr = call("test_download_stream", {{"error", true}}, &tdErrFrames);
+    CHECK_EQ(tdErrFrames.size(), std::size_t(10));
+    CHECK_EQ(tdErr["status"].get<std::string>(), std::string("failed"));
+    CHECK_EQ(tdErr["message"].get<std::string>(), std::string("This is a test error"));
+    CHECK_EQ(tdErr["data"], json({{"type", "error"}, {"data_type", "error"}}));
+
+    // 6. clean_stream_temp_file：普通动作返回 void（无 data 键），清理临时目录
+    auto cln = call("clean_stream_temp_file", json::object());
+    CHECK_EQ(cln["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(cln["stream"].get<std::string>(), std::string("normal-action"));
+    CHECK(!cln.contains("data"));
+    CHECK(!std::filesystem::exists(pngPath));
+}
+
+TEST(NapCatMessageFieldsHistoryIsolationNoticesAndActions) {
+    auto db = std::make_shared<Store>(":memory:");
+    BotConfig cfg1; cfg1.id = "botA";
+    BotConfig cfg2; cfg2.id = "botB";
+    Config config; config.bots = {cfg1, cfg2};
+    auto hub = std::make_shared<Hub>(config, db, nullptr);
+    hub->init();
+    hub->start();
+    auto rA = hub->relay("botA");
+    auto rB = hub->relay("botB");
+    rA->bot()->setIdentityForTest("BA", "10001");
+    rB->bot()->setIdentityForTest("BB", "10002");
+
+    std::vector<json> events;
+    ConnectionConfig conn; conn.id = "c1"; conn.bots = {"botA"};
+    const int sink = hub->addSink(conn, conn.bots, [&](const json& ev) { events.push_back(ev); });
+
+    // 私聊消息：保留数组空白、CR->LF、raw_message 去首尾空白、target_id == user_id、font == 14
+    rA->bot()->dispatch("C2C_MESSAGE_CREATE",
+        json{{"id", "dm_off_1"}, {"content", "  a\rb  "}, {"author", {{"user_openid", "UF1"}, {"username", "爱丽丝"}}}}, "ev1");
+    CHECK_EQ(events.size(), std::size_t(1));
+    const json dm = events[0];
+    CHECK_EQ(dm["font"].get<int>(), 14);
+    CHECK_EQ(dm["message_format"].get<std::string>(), std::string("array"));
+    CHECK_EQ(dm["message_seq"], dm["message_id"]);
+    CHECK_EQ(dm["real_id"], dm["message_id"]);
+    CHECK_EQ(dm["real_seq"].get<std::string>(), std::string("dm_off_1"));
+    CHECK_EQ(dm["target_id"], dm["user_id"]);
+    CHECK_EQ(dm["sender"]["card"].get<std::string>(), std::string(""));
+    CHECK_EQ(dm["message"][0]["data"]["text"].get<std::string>(), std::string("  a\nb  "));
+    CHECK_EQ(dm["raw_message"].get<std::string>(), std::string("a\nb"));
+
+    // get_msg + 跨机器人隔离
+    json gotA, gotB;
+    rA->handle("get_msg", {{"message_id", dm["message_id"]}}, [&](json r) { gotA = r; });
+    rB->handle("get_msg", {{"message_id", dm["message_id"]}}, [&](json r) { gotB = r; });
+    CHECK_EQ(gotA["status"].get<std::string>(), std::string("ok"));
+    CHECK(gotA["data"]["emoji_likes_list"].is_array());
+    CHECK_EQ(gotB["status"].get<std::string>(), std::string("failed"));
+
+    // 群消息、历史与最近会话
+    rA->bot()->dispatch("GROUP_MESSAGE_CREATE",
+        json{{"id", "gm_off_1"}, {"content", "第一句"}, {"group_openid", "G1"}, {"group_name", "跑团群"},
+             {"author", {{"member_openid", "UG1"}, {"username", "张三"}, {"member_nickname", "KP张三"}}}}, "ev2");
+    rA->bot()->dispatch("GROUP_MESSAGE_CREATE",
+        json{{"id", "gm_off_2"}, {"content", "第二句"}, {"group_openid", "G1"}, {"group_name", "跑团群"},
+             {"author", {{"member_openid", "UG1"}, {"username", "张三"}, {"member_nickname", "KP张三"}}}}, "ev3");
+    CHECK_EQ(events[1]["group_name"].get<std::string>(), std::string("跑团群"));
+
+    // 字符串模式下历史与最近会话的格式化
+    conn.messageFormat = "string";
+    json hist, recent;
+    hub->handle(conn, 10001, "get_group_msg_history", {{"group_id", events[1]["group_id"]}, {"count", "2"}}, [&](json r) { hist = r; });
+    CHECK_EQ(hist["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(hist["data"]["messages"].size(), std::size_t(2));
+    CHECK_EQ(hist["data"]["messages"][0]["message_format"].get<std::string>(), std::string("string"));
+    CHECK_EQ(hist["data"]["messages"][0]["message"].get<std::string>(), std::string("第一句"));
+    CHECK_EQ(hist["data"]["messages"][1]["message"].get<std::string>(), std::string("第二句"));
+    CHECK(!hist.contains("message_format")); // 顶层动作响应不能被误加 message_format
+
+    hub->handle(conn, 10001, "get_recent_contact", {{"count", 5}}, [&](json r) { recent = r; });
+    CHECK_EQ(recent["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(recent["data"].size(), std::size_t(2));
+    CHECK_EQ(recent["data"][0]["lastestMsg"]["message_format"].get<std::string>(), std::string("string"));
+    CHECK_EQ(recent["data"][0]["chatType"].get<int>(), 2);
+
+    // 群信息 / 成员信息 / 群详情 / 扩展信息 NapCat 字段核验
+    json gInfo, gDetail, gEx, mInfo, mList;
+    rA->handle("get_group_info", {{"group_id", events[1]["group_id"]}}, [&](json r) { gInfo = r; });
+    CHECK_EQ(gInfo["status"].get<std::string>(), std::string("ok"));
+    CHECK(gInfo["data"].contains("group_all_shut") && gInfo["data"].contains("group_remark"));
+    rA->handle("get_group_detail_info", {{"group_id", events[1]["group_id"]}}, [&](json r) { gDetail = r; });
+    CHECK_EQ(gDetail["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(gDetail["data"]["group_name"].get<std::string>(), std::string("跑团群"));
+    rA->handle("get_group_info_ex", {{"group_id", events[1]["group_id"]}}, [&](json r) { gEx = r; });
+    CHECK_EQ(gEx["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(gEx["data"]["groupName"].get<std::string>(), std::string("跑团群"));
+    rA->handle("get_group_member_info", {{"group_id", events[1]["group_id"]}, {"user_id", events[1]["user_id"]}}, [&](json r) { mInfo = r; });
+    CHECK_EQ(mInfo["status"].get<std::string>(), std::string("ok"));
+    CHECK(mInfo["data"].contains("qq_level") && mInfo["data"].contains("is_robot") && mInfo["data"].contains("shut_up_timestamp"));
+    CHECK_EQ(mInfo["data"]["level"].get<std::string>(), std::string("0"));
+    CHECK_EQ(mInfo["data"]["card_changeable"].get<bool>(), true);
+    rA->handle("get_group_member_list", {{"group_id", events[1]["group_id"]}}, [&](json r) { mList = r; });
+    CHECK_EQ(mList["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(mList["data"].size(), std::size_t(1));
+
+    // 私聊戳一戳含 sender_id 与 raw_info 数组
+    rA->bot()->dispatch("C2C_MESSAGE_CREATE",
+        json{{"id", "poke_dm_1"}, {"message_type", 104},
+             {"nudge", {{"from", {{"user_openid", "UF1"}}}, {"to", {{"user_openid", "BOT_OPENID"}}}, {"action", "戳了戳"}}}}, "ev_poke_dm");
+    CHECK_EQ(events.back()["notice_type"].get<std::string>(), std::string("notify"));
+    CHECK_EQ(events.back()["sub_type"].get<std::string>(), std::string("poke"));
+    CHECK(events.back()["raw_info"].is_array());
+    CHECK_EQ(events.back()["sender_id"], events.back()["user_id"]);
+
+    // 通知：GROUP_MEMBER_REMOVE 区分 kick vs leave、FRIEND_DEL 移除好友、PUBLIC_MESSAGE_DELETE -> group_recall
+    rA->bot()->dispatch("GROUP_MEMBER_REMOVE",
+        json{{"group_openid", "G1"}, {"member_openid", "UG1"}, {"op_member_openid", "ADMIN1"}}, "ev4");
+    CHECK_EQ(events.back()["notice_type"].get<std::string>(), std::string("group_decrease"));
+    CHECK_EQ(events.back()["sub_type"].get<std::string>(), std::string("kick"));
+
+    rA->bot()->dispatch("GROUP_MEMBER_REMOVE",
+        json{{"group_openid", "G1"}, {"member_openid", "UG2"}}, "ev5");
+    CHECK_EQ(events.back()["sub_type"].get<std::string>(), std::string("leave"));
+
+    rA->bot()->dispatch("PUBLIC_MESSAGE_DELETE",
+        json{{"message", {{"id", "gm_off_1"}, {"group_openid", "G1"}, {"author", {{"member_openid", "UG1"}}}}},
+             {"op_user", {{"member_openid", "ADMIN1"}}}}, "ev6");
+    CHECK_EQ(events.back()["notice_type"].get<std::string>(), std::string("group_recall"));
+    CHECK_EQ(events.back()["message_id"], events[1]["message_id"]);
+
+    // FRIEND_DEL 应从 get_friend_list 移除
+    json flBefore, flAfter;
+    rA->handle("get_friend_list", json::object(), [&](json r) { flBefore = r; });
+    CHECK_EQ(flBefore["data"].size(), std::size_t(1));
+    CHECK(flBefore["data"][0].contains("sex"));
+    rA->bot()->dispatch("FRIEND_DEL", json{{"openid", "UF1"}}, "ev7");
+    rA->handle("get_friend_list", json::object(), [&](json r) { flAfter = r; });
+    CHECK_EQ(flAfter["data"].size(), std::size_t(0));
+
+    // 路由冲突、未知段、mediaSource 优先级 url > file > path、set_group_ban 校验
+    json badRoute;
+    rA->handle("send_msg", {{"message_type", "private"}, {"group_id", events[1]["group_id"]}, {"message", "x"}}, [&](json r) { badRoute = r; });
+    CHECK_EQ(badRoute["retcode"].get<int>(), 1400);
+    rA->handle("send_msg", {{"group_id", events[1]["group_id"]}, {"message", json::array({json{{"type", "bogus_seg"}, {"data", {}}}})}},
+        [&](json r) { badRoute = r; });
+    CHECK_EQ(badRoute["retcode"].get<int>(), 1400);
+
+    const auto ms = onebot::mediaSource(json{{"url", "https://u/a.png"}, {"file", "a.png"}, {"path", "/tmp/x"}}, media::kImage);
+    CHECK(ms.has_value() && ms->source == onebot::OutMedia::Source::url && ms->ref == "https://u/a.png");
+    const auto msData = onebot::mediaSource(json{{"file", "data:image/png;base64,aGk="}}, media::kImage);
+    CHECK(msData.has_value() && msData->source == onebot::OutMedia::Source::base64 && msData->ref == "aGk=");
+    const auto msPath = onebot::mediaSource(json{{"path", "file:///tmp/my%20pic.png"}}, media::kImage);
+    CHECK(msPath.has_value() && msPath->source == onebot::OutMedia::Source::path && msPath->ref == "/tmp/my pic.png");
+
+    // 各类新增/兼容动作与诚实失败边界
+    json res;
+    rA->handle("get_online_clients", json::object(), [&](json r) { res = r; });
+    CHECK_EQ(res["data"], json::array());
+    rA->handle("get_robot_uin_range", json::object(), [&](json r) { res = r; });
+    CHECK(res["data"].is_array() && !res["data"].empty());
+    rA->handle("test_auto_register_01", json::object(), [&](json r) { res = r; });
+    CHECK_EQ(res["data"].get<std::string>(), std::string("AutoRegister Router Test"));
+    rA->handle("test_auto_register_02", json::object(), [&](json r) { res = r; });
+    CHECK_EQ(res["data"].get<std::string>(), std::string("AutoRegister Router Test"));
+    rA->handle("_get_model_show", json::object(), [&](json r) { res = r; });
+    CHECK_EQ(res["data"][0]["variants"]["model_show"].get<std::string>(), std::string("napcat"));
+    rA->handle("_set_model_show", json::object(), [&](json r) { res = r; });
+    CHECK(!res.contains("data") && res["retcode"].get<int>() == 0);
+    rA->handle(".handle_quick_operation", {{"context", dm}, {"operation", json::object()}}, [&](json r) { res = r; });
+    CHECK(!res.contains("data") && res["retcode"].get<int>() == 0);
+    rA->handle("clean_cache", json::object(), [&](json r) { res = r; });
+    CHECK(!res.contains("data") && res["retcode"].get<int>() == 0);
+    rA->handle("download_file", {{"base64", stream::base64Encode("file-bytes")}, {"name", "hello.bin"}}, [&](json r) { res = r; });
+    CHECK_EQ(res["status"].get<std::string>(), std::string("ok"));
+    const std::string dlFile = res["data"]["file"].get<std::string>();
+    // 省略 name 时以 MD5 命名
+    json dlMd5;
+    rA->handle("download_file", {{"base64", stream::base64Encode("file-bytes")}}, [&](json r) { dlMd5 = r; });
+    CHECK_EQ(dlMd5["status"].get<std::string>(), std::string("ok"));
+    CHECK(dlMd5["data"]["file"].get<std::string>().find(stream::md5Hex("file-bytes")) != std::string::npos);
+    rA->handle("get_file", {{"file", dlFile}}, [&](json r) { res = r; });
+    CHECK_EQ(res["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(res["data"]["file_size"].get<std::string>(), std::string("10"));
+    rA->handle("get_record", {{"file", dlFile}, {"out_format", "wav"}}, [&](json r) { res = r; });
+    CHECK_EQ(res["status"].get<std::string>(), std::string("ok"));
+    CHECK_EQ(res["data"]["base64"].get<std::string>(), stream::base64Encode("file-bytes"));
+    rA->handle("get_record", {{"file", dlFile}, {"out_format", "invalid_fmt"}}, [&](json r) { res = r; });
+    CHECK_EQ(res["status"].get<std::string>(), std::string("failed"));
+    rA->handle("get_guild_list", json::object(), [&](json r) { res = r; });
+    CHECK(!res.contains("data") && res["retcode"].get<int>() == 0);
+    rA->handle("get_guild_service_profile", json::object(), [&](json r) { res = r; });
+    CHECK(!res.contains("data") && res["retcode"].get<int>() == 0);
+    // set_group_ban 省略 duration 时不报参数错误（默认 0 解禁；离线时走运行时错误 1200）
+    json banDefault, banNonNum;
+    rA->handle("set_group_ban", {{"group_id", events[1]["group_id"]}, {"user_id", events[1]["user_id"]}}, [&](json r) { banDefault = r; });
+    CHECK_EQ(banDefault["retcode"].get<int>(), 1200);
+    rA->handle("set_group_ban", {{"group_id", events[1]["group_id"]}, {"user_id", events[1]["user_id"]}, {"duration", "abc"}}, [&](json r) { banNonNum = r; });
+    CHECK_EQ(banNonNum["retcode"].get<int>(), 1400);
+    rA->handle("get_friends_with_category", json::object(), [&](json r) { res = r; });
+    CHECK(res["data"].is_array() && res["data"].size() == 1 && res["data"][0].contains("buddyList"));
+    rA->handle("set_restart", json::object(), [&](json r) { res = r; });
+    CHECK_EQ(res["retcode"].get<int>(), 1200);
+    rA->handle("bot_exit", json::object(), [&](json r) { res = r; });
+    CHECK_EQ(res["retcode"].get<int>(), 1200);
+    rA->handle("send_like", json::object(), [&](json r) { res = r; });
+    CHECK_EQ(res["retcode"].get<int>(), 1404);
+
+    // config.h 支持 http_sse 与 NapCat 字段别名
+    const auto cfgParsed = parseConfig(json::parse(R"({
+        "connections": [{
+            "id": "sse", "type": "http_sse", "port": 5701,
+            "accessToken": "tok", "messagePostFormat": "string",
+            "reportSelfMessage": true, "heartInterval": 15000
+        }]
+    })"));
+    CHECK_EQ(cfgParsed.connections.size(), std::size_t(1));
+    CHECK_EQ(cfgParsed.connections[0].type, std::string("http_sse"));
+    CHECK_EQ(cfgParsed.connections[0].token, std::string("tok"));
+    CHECK_EQ(cfgParsed.connections[0].messageFormat, std::string("string"));
+    CHECK(cfgParsed.connections[0].reportSelf);
+    CHECK_EQ(cfgParsed.connections[0].heartbeatInterval, 15000);
+
+    hub->removeSink(sink);
+    hub->stop();
 }
 
 }  // namespace

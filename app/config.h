@@ -46,7 +46,7 @@ struct BotConfig {
 struct ConnectionConfig {
     std::string id, name;
     bool enabled = true;
-    std::string type;                  // http_server / ws_server / http_client / ws_client
+    std::string type;                  // http_server / http_sse / ws_server / http_client / ws_client
     std::string host = "127.0.0.1";
     uint16_t port = 0;
     std::string url;
@@ -57,7 +57,7 @@ struct ConnectionConfig {
     int reconnectInterval = 3000;      // 毫秒，反向 WS
     double timeout = 5.0;              // 秒，HTTP POST
     std::vector<std::string> bots;     // 服务的官方机器人 id，空 = 全部
-    bool server() const { return type == "http_server" || type == "ws_server"; }
+    bool server() const { return type == "http_server" || type == "http_sse" || type == "ws_server"; }
     bool serves(const std::string& botId) const {
         if (bots.empty()) return true;
         for (const auto& b : bots) if (b == botId) return true;
@@ -260,16 +260,22 @@ inline Config parseConfig(const nlohmann::json& input) {
         conn.host = s.value("host", conn.host);
         conn.port = s.value("port", static_cast<uint16_t>(0));
         conn.url = s.value("url", std::string());
-        conn.token = s.value("token", std::string());
-        conn.messageFormat = s.value("message_format", conn.messageFormat);
-        conn.reportSelf = s.value("report_self", false);
-        conn.heartbeatInterval = s.value("heartbeat_interval", conn.heartbeatInterval);
+        conn.token = s.contains("token") ? s.value("token", std::string())
+            : s.contains("accessToken") ? s.value("accessToken", std::string())
+            : s.value("access_token", std::string());
+        conn.messageFormat = s.contains("message_format") ? s.value("message_format", conn.messageFormat)
+            : s.value("messagePostFormat", conn.messageFormat);
+        conn.reportSelf = s.contains("report_self") ? s.value("report_self", false)
+            : s.value("reportSelfMessage", false);
+        conn.heartbeatInterval = s.contains("heartbeat_interval") ? s.value("heartbeat_interval", conn.heartbeatInterval)
+            : s.value("heartInterval", conn.heartbeatInterval);
         conn.reconnectInterval = s.value("reconnect_interval", conn.reconnectInterval);
         conn.timeout = s.value("timeout", conn.timeout);
         for (const auto& b : s.value("bots", json::array())) if (b.is_string()) conn.bots.push_back(b.get<std::string>());
         const auto label = "连接「" + (conn.name.empty() ? conn.id : conn.name) + "」";
         if (conn.id.empty() || !connIds.insert(conn.id).second) throw std::runtime_error("connections 里的 id 不能为空或重复");
-        if (conn.type != "http_server" && conn.type != "ws_server" && conn.type != "http_client" && conn.type != "ws_client")
+        if (conn.type != "http_server" && conn.type != "http_sse" && conn.type != "ws_server"
+            && conn.type != "http_client" && conn.type != "ws_client")
             throw std::runtime_error(label + "的类型无效");
         if (conn.messageFormat != "array" && conn.messageFormat != "string") throw std::runtime_error(label + "的消息格式只能是 array 或 string");
         if (conn.server()) {
