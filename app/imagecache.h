@@ -47,6 +47,7 @@ public:
 
     void setDays(int days) { std::lock_guard lock(mu_); days_ = days; }
     int days() const { std::lock_guard lock(mu_); return days_; }
+    std::filesystem::path dir() const { std::lock_guard lock(mu_); return dir_; }
 
     /// 排队下载；已缓存或已在队列里的跳过。保留天数为 0 时不缓存。
     void enqueue(const std::vector<std::string>& urls) {

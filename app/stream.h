@@ -43,6 +43,8 @@ inline constexpr std::size_t kMemoryThresholdBytes = 10u * 1024u * 1024u;
 inline constexpr std::size_t kMemoryLimitBytes = 100u * 1024u * 1024u;
 inline constexpr std::size_t kDefaultChunkSize = 64u * 1024u;
 inline constexpr std::size_t kMaxDownloadBytes = 100u * 1024u * 1024u;
+inline constexpr std::size_t kMaxChunkSize = 8u * 1024u * 1024u;
+inline constexpr int64_t kMaxUploadChunks = 100000;
 
 inline bool isValidAudioOutFormat(const std::string& fmt) {
     static const std::set<std::string> kAllowed{"mp3", "amr", "wma", "m4a", "spx", "ogg", "wav", "flac"};
@@ -151,7 +153,11 @@ inline std::string sanitizeFilename(std::string_view raw, const std::string& fal
     while (!name.empty() && name.back() == ' ') name.pop_back();
     if (name.empty() || name == "." || name == ".." || name.find("..") != std::string::npos)
         return fallbackPrefix + randomHex(8);
-    if (name.size() > 180) name.resize(180);
+    if (name.size() > 180) {
+        std::size_t end = 180;
+        while (end > 0 && (static_cast<unsigned char>(name[end]) & 0xC0) == 0x80) --end;   // 不切断多字节字符
+        name.resize(end);
+    }
     return name;
 }
 
@@ -349,8 +355,9 @@ public:
     }
 
     /// 查找本地或已缓存文件（供 download_file*_stream / get_file / get_image / get_record 使用）。
+    /// 按路径只能读取本机器人的临时目录与图片缓存，其他本机文件不对接口开放。
     std::optional<ResolvedFile> resolveFile(const std::string& target, std::string& error) {
-        sweepExpiredLocked();
+        { std::lock_guard lock(mu_); sweepExpiredLocked(); }
         if (target.empty()) { error = "file not found"; return std::nullopt; }
         std::error_code ec;
         const auto dir = tempDir();
@@ -365,7 +372,7 @@ public:
             return r;
         };
 
-        // 1. file:// URI 或直接存在的本地文件
+        // 1. file:// URI 或路径，限于自己写出的文件
         std::string candidatePath = target;
         if (candidatePath.rfind("file:///", 0) == 0) {
             candidatePath = candidatePath.substr(8);
@@ -373,7 +380,7 @@ public:
         } else if (candidatePath.rfind("file://", 0) == 0) {
             candidatePath = candidatePath.substr(7);
         }
-        if (const auto p = fromUtf8(candidatePath); std::filesystem::is_regular_file(p, ec)) {
+        if (const auto p = fromUtf8(candidatePath); std::filesystem::is_regular_file(p, ec) && (inside(p, dir) || inside(p, ImageCache::get().dir()))) {
             return makeResolved(p);
         }
 
@@ -459,6 +466,8 @@ public:
             const auto totalChunksOpt = readInt(params, "total_chunks");
             if (!totalChunksOpt || *totalChunksOpt <= 0)
                 return {false, 1200, nullptr, "total_chunks required for new stream"};
+            if (*totalChunksOpt > kMaxUploadChunks)
+                return {false, 1200, nullptr, "total_chunks must not exceed " + std::to_string(kMaxUploadChunks)};
 
             const auto fileSizeOpt = readInt(params, "file_size");
             const bool hasFileSize = fileSizeOpt.has_value() && *fileSizeOpt >= 0;
@@ -597,7 +606,7 @@ public:
         if (params.contains("chunk_size") && !params["chunk_size"].is_null()) {
             if (!chunkSizeOpt || *chunkSizeOpt <= 0)
                 return {false, 1400, nullptr, "Key: chunk_size, Message: Expected positive number"};
-            chunkSize = static_cast<std::size_t>(*chunkSizeOpt);
+            chunkSize = static_cast<std::size_t>(std::min<int64_t>(*chunkSizeOpt, static_cast<int64_t>(kMaxChunkSize)));
         }
 
         std::string outFormat;
@@ -714,6 +723,15 @@ private:
         int64_t fileRetentionMs = 5 * 60 * 1000;
         int64_t lastActive = 0;
     };
+
+    static bool inside(const std::filesystem::path& file, const std::filesystem::path& dir) {
+        std::error_code ec;
+        const auto root = std::filesystem::canonical(dir, ec);
+        if (ec || dir.empty()) return false;
+        const auto real = std::filesystem::canonical(file, ec);
+        if (ec) return false;
+        return std::mismatch(root.begin(), root.end(), real.begin(), real.end()).first == root.end();
+    }
 
     static int64_t nowMs() {
         return std::chrono::duration_cast<std::chrono::milliseconds>(

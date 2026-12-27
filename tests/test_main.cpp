@@ -1716,10 +1716,169 @@ TEST(NapCatMessageFieldsHistoryIsolationNoticesAndActions) {
     hub->stop();
 }
 
+/// 起一个监听随机端口的 HTTP 服务端，按原始字节收发，用来验证异常客户端不会影响程序。
+struct HostileHttpFixture {
+#ifdef _WIN32
+    using Sock = SOCKET;
+#else
+    using Sock = int;
+#endif
+    std::shared_ptr<Store> db = std::make_shared<Store>(":memory:");
+    std::shared_ptr<Hub> hub;
+    std::shared_ptr<HttpListener> listener;
+
+    explicit HostileHttpFixture(const std::string& token = {}, const std::string& type = "http_server") {
+        BotConfig cfg; cfg.id = "a";
+        Config config; config.bots = {cfg};
+        hub = std::make_shared<Hub>(config, db, nullptr);
+        hub->init();
+        hub->start();
+        hub->relay("a")->bot()->setIdentityForTest("BOT", "10001");
+        ConnectionConfig conn; conn.id = "hostile"; conn.type = type; conn.token = token; conn.bots = {"a"};
+        listener = std::make_shared<HttpListener>(hub, conn);
+        std::string error;
+        CHECK(listener->start(error));
+    }
+    ~HostileHttpFixture() { listener->stop(); hub->stop(); }
+
+    Sock connect() const {
+        const Sock fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in addr{};
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(listener->boundPort());
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+        CHECK(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0);
+#ifdef _WIN32
+        const DWORD timeout = 3000;
+#else
+        const timeval timeout{3, 0};
+#endif
+        ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof(timeout));
+        return fd;
+    }
+    static void close(Sock fd) {
+#ifdef _WIN32
+        ::closesocket(fd);
+#else
+        ::close(fd);
+#endif
+    }
+    static void send(Sock fd, const std::string& data) { ::send(fd, data.data(), static_cast<int>(data.size()), 0); }
+    std::string request(const std::string& raw) const {
+        const Sock fd = connect();
+        send(fd, raw);
+        std::string out;
+        char buf[4096];
+        for (;;) {
+            const auto n = ::recv(fd, buf, sizeof(buf), 0);
+            if (n <= 0) break;
+            out.append(buf, static_cast<std::size_t>(n));
+        }
+        close(fd);
+        return out;
+    }
+    static json body(const std::string& response) {
+        const auto split = response.find("\r\n\r\n");
+        return split == std::string::npos ? json() : json::parse(response.substr(split + 4), nullptr, false);
+    }
+};
+
+TEST(HttpServerAnswersInvalidTextInsteadOfStopping) {
+    HostileHttpFixture f;
+    const auto echo = f.body(f.request("GET /get_status?echo=%FF%C0 HTTP/1.1\r\nHost: x\r\n\r\n"));
+    CHECK_EQ(echo.value("status", std::string()), std::string("ok"));
+    const std::string bad = "{\"echo\":\"\xff\"}";
+    const auto rejected = f.request("POST /get_status HTTP/1.1\r\nHost: x\r\nContent-Length: " + std::to_string(bad.size()) + "\r\n\r\n" + bad);
+    CHECK(rejected.rfind("HTTP/1.1 400", 0) == 0);
+    const auto unknown = f.body(f.request("GET /\xff\xfe HTTP/1.1\r\nHost: x\r\n\r\n"));
+    CHECK_EQ(unknown.value("status", std::string()), std::string("failed"));
+    const auto after = f.body(f.request("GET /get_status HTTP/1.1\r\nHost: x\r\n\r\n"));
+    CHECK_EQ(after.value("status", std::string()), std::string("ok"));
+
+    ConnectionConfig conn; conn.id = "ws"; conn.bots = {"a"};
+    std::vector<std::string> replies;
+    dispatchAction(f.hub, conn, 10001, "{\"action\":\"get_status\",\"echo\":\"\xff\"}", [&](const std::string& s) { replies.push_back(s); });
+    CHECK_EQ(replies.size(), std::size_t(1));
+    CHECK_EQ(json::parse(replies[0])["retcode"].get<int>(), 1400);
+}
+
+TEST(Json5TextIsAlwaysValidUtf8) {
+    CHECK(!json5::parse("{\"a\":\"\xff\"}"));
+    CHECK(!json5::parse("{\"a\":\"\xe4\xbd\"}"));
+    CHECK(!json5::parse("{\"a\":\"\xc0\x80\"}"));
+    CHECK(!json5::parse("{\"a\":\"\xed\xa0\x80\"}"));
+    const auto lone = json5::parse(R"({"a":"\ud800x"})");
+    CHECK(lone.has_value());
+    CHECK_EQ(lone->at("a").get<std::string>(), std::string("\xef\xbf\xbdx"));
+    const auto pair = json5::parse(R"({"a":"\ud83c\udfb2希亚"})");
+    CHECK_EQ(pair->at("a").get<std::string>(), std::string("\xf0\x9f\x8e\xb2希亚"));
+}
+
+TEST(StalledEventReaderDoesNotDelayOtherEvents) {
+    HostileHttpFixture f({}, "http_sse");
+    const auto fd = f.connect();
+    f.send(fd, "GET /_events HTTP/1.1\r\nHost: x\r\n\r\n");
+    char head[64];
+    CHECK(::recv(fd, head, sizeof(head), 0) > 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    // 客户端连上后不再读取：事件派发不能等它。
+    const std::string filler(256 * 1024, 'x');
+    const auto begin = std::chrono::steady_clock::now();
+    for (int i = 0; i < 200; ++i) f.hub->emit("a", json{{"post_type", "meta_event"}, {"n", i}, {"filler", filler}});
+    CHECK(std::chrono::steady_clock::now() - begin < std::chrono::seconds(5));
+    f.close(fd);
+}
+
+TEST(HttpServerWithoutTokenRefusesOtherSites) {
+    HostileHttpFixture f;
+    const auto foreign = f.request("GET /get_login_info HTTP/1.1\r\nHost: 127.0.0.1:5700\r\nOrigin: https://example.com\r\n\r\n");
+    CHECK(foreign.rfind("HTTP/1.1 403", 0) == 0);
+    CHECK(foreign.find("Access-Control-Allow-Origin") == std::string::npos);
+    CHECK(f.request("OPTIONS /get_login_info HTTP/1.1\r\nHost: x\r\nOrigin: null\r\n\r\n").rfind("HTTP/1.1 403", 0) == 0);
+    CHECK(f.request("GET /_events HTTP/1.1\r\nHost: x\r\nOrigin: https://example.com\r\n\r\n").rfind("HTTP/1.1 403", 0) == 0);
+    for (const char* origin : {"http://localhost:5173", "http://127.0.0.1", "http://[::1]:8080", "http://192.168.1.5:3000"})
+        CHECK(f.request(std::string("GET /get_status HTTP/1.1\r\nHost: 192.168.1.5:5700\r\nOrigin: ") + origin + "\r\n\r\n").rfind("HTTP/1.1 200", 0) == 0);
+
+    HostileHttpFixture secured("secret");
+    CHECK(secured.request("GET /get_status?access_token=secret HTTP/1.1\r\nHost: x\r\nOrigin: https://example.com\r\n\r\n").rfind("HTTP/1.1 200", 0) == 0);
+    // 令牌不对时不等请求体传完。
+    CHECK(secured.request("POST /send_msg HTTP/1.1\r\nHost: x\r\nContent-Length: 100000000\r\n\r\n{").rfind("HTTP/1.1 401", 0) == 0);
+}
+
+TEST(FileActionsOnlyReadTheirOwnFiles) {
+    stream::StreamManager manager("own_files", std::make_shared<Store>(":memory:"));
+    manager.cleanTemp();
+    const auto outside = std::filesystem::temp_directory_path() / "catofficial-outside-test.txt";
+    { std::ofstream out(outside); out << "private"; }
+    const auto inside = manager.tempDir() / "ok.txt";
+    { std::ofstream out(inside); out << "public"; }
+    std::string error;
+    CHECK(!manager.resolveFile(utf8(outside), error));
+    CHECK(!manager.resolveFile("file:///" + utf8(outside), error));
+    CHECK(!manager.resolveFile(utf8(manager.tempDir() / ".." / ".." / "catofficial-outside-test.txt"), error));
+    CHECK(manager.resolveFile(utf8(inside), error).has_value());
+    CHECK(manager.resolveFile("ok.txt", error).has_value());
+    std::filesystem::remove(outside);
+
+    const auto huge = manager.uploadFileStream({{"stream_id", "s"}, {"total_chunks", 2000000000}});
+    CHECK(!huge.ok);
+    std::vector<json> frames;
+    const auto big = manager.downloadFileStream({{"file", "ok.txt"}, {"chunk_size", 4000000000000000000}}, [&](const json& p) { frames.push_back(p); }, false, false);
+    CHECK(big.ok);
+    // 名称按字节截短时不能切断一个字。
+    std::string longName;
+    for (int i = 0; i < 100; ++i) longName += "骰";
+    const auto cut = stream::sanitizeFilename(longName);
+    CHECK(cut.size() <= 180 && cut.size() % 3 == 0);
+    manager.cleanTemp();
+}
+
 }  // namespace
 
-int main() {
+/// 参数为测试名的一部分时只跑匹配的测试。
+int main(int argc, char** argv) {
     for (auto& [name, fn] : tests()) {
+        if (argc > 1 && name.find(argv[1]) == std::string::npos) continue;
         const int before = failures;
         try { fn(); } catch (const std::exception& e) { ++failures; std::cerr << name << " 抛出异常：" << e.what() << "\n"; }
         std::cout << (failures == before ? "  OK   " : "  FAIL ") << name << "\n";

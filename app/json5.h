@@ -117,6 +117,8 @@ private:
     }
 
     static void appendUtf8(std::string& out, uint32_t cp) {
+        // 不成对的代理项没有对应字符，写成 U+FFFD，保证结果始终是有效的 UTF-8。
+        if (cp >= 0xD800 && cp <= 0xDFFF) cp = 0xFFFD;
         if (cp <= 0x7F) {
             out += static_cast<char>(cp);
         } else if (cp <= 0x7FF) {
@@ -455,7 +457,25 @@ private:
 
 }  // namespace detail
 
+/// 结果会原样写进响应、数据库与发给官方的请求，不接受无效的 UTF-8。
+inline bool validUtf8(std::string_view s) {
+    for (std::size_t i = 0; i < s.size();) {
+        const auto c = static_cast<unsigned char>(s[i]);
+        const std::size_t len = c < 0x80 ? 1 : c >= 0xC2 && c <= 0xDF ? 2 : c >= 0xE0 && c <= 0xEF ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+        if (len == 0 || i + len > s.size()) return false;
+        for (std::size_t k = 1; k < len; ++k)
+            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+        if (len > 2) {
+            const auto second = static_cast<unsigned char>(s[i + 1]);
+            if ((c == 0xE0 && second < 0xA0) || (c == 0xED && second > 0x9F) || (c == 0xF0 && second < 0x90) || (c == 0xF4 && second > 0x8F)) return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
 inline std::optional<json> parse(std::string_view input) {
+    if (!validUtf8(input)) return std::nullopt;
     return detail::Parser(input).parse();
 }
 

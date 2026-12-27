@@ -23,7 +23,9 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <deque>
 #include <future>
 #include <map>
 #include <memory>
@@ -137,6 +139,28 @@ inline std::string findHeaderCI(const HeaderMap& headers, const std::string& nam
     return {};
 }
 
+/// 响应里可能带有客户端原样传来的文字（echo、动作名），无效的 UTF-8 换成 U+FFFD，不抛异常。
+inline std::string dumpJson(const nlohmann::json& value) {
+    return value.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
+/// 请求是否由其他网站的网页发出：带 Origin，且既不是本机页面，也不与本服务同主机。
+template <typename HeaderMap>
+inline bool fromOtherSite(const HeaderMap& headers) {
+    const auto hostOf = [](std::string authority) {
+        authority = toLowerAscii(authority.substr(0, authority.find('/')));
+        const auto colon = authority.rfind(':');
+        if (colon != std::string::npos && authority.find(']', colon) == std::string::npos) authority.resize(colon);
+        return authority;
+    };
+    const auto origin = findHeaderCI(headers, "origin");
+    if (origin.empty()) return false;
+    const auto scheme = origin.find("://");
+    if (scheme == std::string::npos) return true;
+    const auto host = hostOf(origin.substr(scheme + 3));
+    return host.empty() || (host != "localhost" && host != "127.0.0.1" && host != "[::1]" && host != hostOf(findHeaderCI(headers, "host")));
+}
+
 inline int64_t parseSelfId(const std::string& value) {
     return !value.empty() && value.size() <= 18 && value.find_first_not_of("0123456789") == std::string::npos ? std::stoll(value) : 0;
 }
@@ -168,12 +192,13 @@ struct ConnectionStats {
 class Server;
 
 /// WebSocket（正向与反向）动作分发：解析 JSON5，按 NapCat 规则映射 retcode / echo / stream-action。
+/// onEventLoop：调用方在事件循环里，读写整个文件的动作改到另一个线程执行。
 inline void dispatchAction(const std::shared_ptr<Hub>& hub, const ConnectionConfig& conn, int64_t selfHint, const std::string& message,
-                           std::function<void(const std::string&)> reply) {
+                           std::function<void(const std::string&)> reply, bool onEventLoop = false) {
     using json = nlohmann::json;
     const auto parsed = json5::parse(message);
     if (!parsed || !parsed->is_object()) {
-        reply(Relay::failed(1400, "json解析失败,请检查数据格式", nullptr).dump());
+        reply(dumpJson(Relay::failed(1400, "json解析失败,请检查数据格式", nullptr)));
         return;
     }
     const auto& request = *parsed;
@@ -188,12 +213,11 @@ inline void dispatchAction(const std::shared_ptr<Hub>& hub, const ConnectionConf
     Relay::StreamSink streamSink;
     if (useStream) {
         streamSink = [reply, actionEcho](const json& packet) {
-            reply(Relay::ok(packet, actionEcho, true).dump());
+            reply(dumpJson(Relay::ok(packet, actionEcho, true)));
         };
     }
 
-    hub->handle(conn, selfHint, action, params,
-        [reply, rawEcho, actionEcho, useStream](json response) {
+    auto done = [reply, rawEcho, actionEcho, useStream](json response) {
             const int rc = response.value("retcode", 0);
             if (rc == 1404) {
                 response["echo"] = rawEcho;
@@ -209,8 +233,15 @@ inline void dispatchAction(const std::shared_ptr<Hub>& hub, const ConnectionConf
                     response["stream"] = "normal-action";
                 }
             }
-            reply(response.dump());
-        }, std::move(streamSink));
+            reply(dumpJson(response));
+        };
+    if (onEventLoop && Relay::isFileAction(action)) {
+        std::thread([hub, conn, selfHint, action, params, done = std::move(done), streamSink = std::move(streamSink)] {
+            hub->handle(conn, selfHint, action, params, done, streamSink);
+        }).detach();
+        return;
+    }
+    hub->handle(conn, selfHint, action, params, std::move(done), std::move(streamSink));
 }
 
 // ── HTTP OneBot 请求处理（与传输层解耦，便于单元测试与流式写出）──
@@ -246,6 +277,19 @@ inline HttpResponseData makeHttpJsonResponse(int status, const std::string& stat
     return res;
 }
 
+/// 未设令牌时不接受其他网站网页的请求：浏览器会替任何网页访问本机端口，它们不该能操作机器人。
+inline bool refusesOtherSite(const ConnectionConfig& c, const HttpRequestData& request) {
+    return c.token.empty() && fromOtherSite(request.headers);
+}
+inline HttpResponseData otherSiteResponse() {
+    HttpResponseData res;
+    res.status = 403;
+    res.statusText = "Forbidden";
+    res.headers["Content-Type"] = "application/json; charset=utf-8";
+    res.body = dumpJson(Relay::failed(1403, "这个连接没有设置访问令牌，不接受其他网站的网页请求", nullptr));
+    return res;
+}
+
 /// 统一处理 HTTP 动作、健康检查、CORS、鉴权与流式响应（对齐 NapCat http-server.ts & OneBotAction.ts）。
 inline HttpResponseData handleHttpAction(
     const std::shared_ptr<Hub>& hub,
@@ -257,6 +301,7 @@ inline HttpResponseData handleHttpAction(
     using json = nlohmann::json;
 
     if (request.method == "OPTIONS") {
+        if (refusesOtherSite(c, request)) return otherSiteResponse();
         HttpResponseData res;
         res.status = 204;
         res.statusText = "No Content";
@@ -282,6 +327,7 @@ inline HttpResponseData handleHttpAction(
         return res;
     }
 
+    if (refusesOtherSite(c, request)) return otherSiteResponse();
     if (const int code = checkToken(c.token, header("authorization"), query); code != 0) {
         return makeHttpJsonResponse(code, code == 401 ? "Unauthorized" : "Forbidden",
             json{{"message", "token verify failed!"}}.dump());
@@ -292,7 +338,7 @@ inline HttpResponseData handleHttpAction(
         json hello = Relay::ok(json::object(), nullptr);
         hello["message"] = "NapCat4 Is Running";
         hello["wording"] = "";
-        return makeHttpJsonResponse(200, "OK", hello.dump());
+        return makeHttpJsonResponse(200, "OK", dumpJson(hello));
     }
 
     const auto secondSlash = path.find('/', 1);
@@ -329,10 +375,10 @@ inline HttpResponseData handleHttpAction(
             if (sseRouteStreamToEvents && sseBroadcast) {
                 sseBroadcast(frame);
             } else if (streamFrameWriter) {
-                streamFrameWriter(frame.dump() + "\r\n\r\n");
+                streamFrameWriter(dumpJson(frame) + "\r\n\r\n");
                 wroteLiveFrames = true;
             } else {
-                streamBuffer += frame.dump() + "\r\n\r\n";
+                streamBuffer += dumpJson(frame) + "\r\n\r\n";
             }
         };
     }
@@ -372,7 +418,7 @@ inline HttpResponseData handleHttpAction(
     }
 
     if (useStream) {
-        const std::string finalFrame = response.dump() + "\r\n\r\n";
+        const std::string finalFrame = dumpJson(response) + "\r\n\r\n";
         if (streamFrameWriter) {
             streamFrameWriter(finalFrame);
             HttpResponseData res;
@@ -383,7 +429,7 @@ inline HttpResponseData handleHttpAction(
         }
         return makeHttpJsonResponse(200, "OK", streamBuffer + finalFrame);
     }
-    return makeHttpJsonResponse(200, "OK", response.dump());
+    return makeHttpJsonResponse(200, "OK", dumpJson(response));
 }
 
 // ── 服务端连接基类 ──────────────────────────────────────────
@@ -545,14 +591,17 @@ public:
         stopping_ = true;
         {
             std::lock_guard lock(sockMu_);
-            if (listenSock_ != kInvalidSock) {
-                shutdownSock(listenSock_);
-                closeSock(listenSock_);
-                listenSock_ = kInvalidSock;
-            }
+            if (listenSock_ != kInvalidSock) shutdownSock(listenSock_);
             for (const auto& s : activeSocks_) shutdownSock(s);
         }
         if (acceptThread_.joinable()) acceptThread_.join();
+        // 接受线程退出后再关闭，避免它拿着已被系统分给别人的描述符。
+        closeSock(listenSock_);
+        listenSock_ = kInvalidSock;
+        {
+            std::lock_guard lock(sockMu_);
+            for (const auto& s : activeSocks_) shutdownSock(s);
+        }
         std::vector<Worker> workers;
         {
             std::lock_guard lock(workerMu_);
@@ -607,21 +656,40 @@ private:
 
     static constexpr std::size_t kMaxHeaderBytes = 64u * 1024u;
     static constexpr std::size_t kMaxBodyBytes = 128u * 1024u * 1024u;
+    static constexpr std::size_t kMaxRefusedBodyBytes = 64u * 1024u;
+    static constexpr std::size_t kMaxSseBacklog = 32u * 1024u * 1024u;
+    static constexpr int kIoTimeoutMs = 30000;                 // 收不到数据或发不出去多久算断开
 
+    /// 一个 SSE 客户端：事件先进队列，由它自己的连接线程写出，读得慢也不影响事件派发。
     struct SseClient {
-        Sock sock = kInvalidSock;
-        std::mutex writeMu;
-        std::atomic<bool> alive{true};
-        bool sendEvent(const json& ev) {
-            const std::string frame = "data: " + ev.dump() + "\n\n";
-            std::lock_guard lock(writeMu);
-            if (!alive.load()) return false;
-            if (!sendAll(sock, frame.data(), frame.size())) {
-                alive = false;
-                return false;
-            }
-            return true;
+        std::mutex mu;
+        std::condition_variable changed;
+        std::deque<std::string> queue;
+        std::size_t backlog = 0;
+        bool alive = true;
+
+        /// wait：队列满时等客户端读走（动作的流式帧）；事件不等，直接断开这个客户端。
+        void push(const json& ev, bool wait) {
+            std::string frame = "data: " + dumpJson(ev) + "\n\n";
+            std::unique_lock lock(mu);
+            const auto fits = [&] { return !alive || backlog == 0 || backlog + frame.size() <= kMaxSseBacklog; };
+            if (!fits() && (!wait || !changed.wait_for(lock, std::chrono::milliseconds(kIoTimeoutMs), fits))) alive = false;
+            if (alive) { backlog += frame.size(); queue.push_back(std::move(frame)); }
+            changed.notify_all();
         }
+        /// 取下一帧；没有时最多等一会儿，返回空。
+        std::string pop() {
+            std::unique_lock lock(mu);
+            changed.wait_for(lock, std::chrono::milliseconds(100), [&] { return !queue.empty() || !alive; });
+            if (queue.empty() || !alive) return {};
+            auto frame = std::move(queue.front());
+            queue.pop_front();
+            backlog -= frame.size();
+            changed.notify_all();
+            return frame;
+        }
+        bool open() { std::lock_guard lock(mu); return alive; }
+        void close() { std::lock_guard lock(mu); alive = false; changed.notify_all(); }
     };
 
     void acceptLoop() {
@@ -635,6 +703,12 @@ private:
             const Sock client = ::accept(ls, reinterpret_cast<sockaddr*>(&peerAddr), &peerLen);
             if (client == kInvalidSock) continue;
             if (stopping_.load()) { closeSock(client); break; }
+#ifdef _WIN32
+            const DWORD sendTimeout = kIoTimeoutMs;
+#else
+            const timeval sendTimeout{kIoTimeoutMs / 1000, 0};
+#endif
+            ::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&sendTimeout), sizeof(sendTimeout));
 #ifdef SO_NOSIGPIPE
             int noSigPipe = 1;
             ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, sizeof(noSigPipe));
@@ -663,18 +737,29 @@ private:
         }
     }
 
-    static bool readHttpRequest(Sock sock, HttpRequestData& out, const std::atomic<bool>& stopping) {
-        std::string raw;
-        raw.reserve(4096);
-        char chunk[4096];
-        std::size_t headerEnd = std::string::npos;
-        while (!stopping.load()) {
+    /// 再收一段数据；对方断开、超时没有数据或正在停止时返回 false。
+    static bool receiveMore(Sock sock, std::string& into, const std::atomic<bool>& stopping) {
+        char chunk[16384];
+        for (int waited = 0; waited < kIoTimeoutMs && !stopping.load(); waited += 200) {
             const int ready = pollSock(sock, POLLIN, 200);
             if (ready < 0) return false;
             if (ready == 0) continue;
             const auto n = ::recv(sock, chunk, sizeof(chunk), 0);
             if (n <= 0) return false;
-            raw.append(chunk, static_cast<std::size_t>(n));
+            into.append(chunk, static_cast<std::size_t>(n));
+            return true;
+        }
+        return false;
+    }
+
+    /// refused：看过请求头后判断这个请求会不会被拒绝。会被拒绝的请求不收下大的请求体。
+    static bool readHttpRequest(Sock sock, HttpRequestData& out, const std::atomic<bool>& stopping,
+                                const std::function<bool(const HttpRequestData&)>& refused) {
+        std::string raw;
+        raw.reserve(4096);
+        std::size_t headerEnd = std::string::npos;
+        const auto headerDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(kIoTimeoutMs);
+        while (std::chrono::steady_clock::now() < headerDeadline && receiveMore(sock, raw, stopping)) {
             headerEnd = raw.find("\r\n\r\n");
             if (headerEnd != std::string::npos) break;
             if (raw.size() > kMaxHeaderBytes) return false;
@@ -699,6 +784,7 @@ private:
             out.headers[key] = val;
         }
 
+        const std::size_t maxBody = refused(out) ? kMaxRefusedBodyBytes : kMaxBodyBytes;
         if (toLowerAscii(findHeaderCI(out.headers, "expect")).find("100-continue") != std::string::npos) {
             const char* cont = "HTTP/1.1 100 Continue\r\n\r\n";
             sendAll(sock, cont, std::strlen(cont));
@@ -710,22 +796,11 @@ private:
             // 解析 chunked 编码
             std::string decoded;
             std::size_t pos = 0;
-            auto ensureMore = [&]() -> bool {
-                while (!stopping.load()) {
-                    const int ready = pollSock(sock, POLLIN, 200);
-                    if (ready < 0) return false;
-                    if (ready == 0) continue;
-                    const auto n = ::recv(sock, chunk, sizeof(chunk), 0);
-                    if (n <= 0) return false;
-                    body.append(chunk, static_cast<std::size_t>(n));
-                    return true;
-                }
-                return false;
-            };
+            auto ensureMore = [&] { return receiveMore(sock, body, stopping); };
             for (;;) {
                 std::size_t crlf = body.find("\r\n", pos);
                 while (crlf == std::string::npos) {
-                    if (body.size() > kMaxBodyBytes || !ensureMore()) return false;
+                    if (body.size() - pos > kMaxHeaderBytes || !ensureMore()) return false;
                     crlf = body.find("\r\n", pos);
                 }
                 std::string sizeHex = body.substr(pos, crlf - pos);
@@ -734,12 +809,13 @@ private:
                 try { chunkLen = std::stoull(sizeHex, nullptr, 16); } catch (...) { return false; }
                 pos = crlf + 2;
                 if (chunkLen == 0) break;
-                if (decoded.size() + chunkLen > kMaxBodyBytes) return false;
+                if (chunkLen > maxBody - decoded.size()) return maxBody == kMaxRefusedBodyBytes;
                 while (body.size() - pos < chunkLen + 2) {
                     if (!ensureMore()) return false;
                 }
                 decoded.append(body, pos, chunkLen);
                 pos += chunkLen + 2;
+                if (pos > (1u << 20)) { body.erase(0, pos); pos = 0; }   // 已取走的部分不留在内存里
             }
             out.body = std::move(decoded);
             return true;
@@ -749,16 +825,8 @@ private:
         if (!clStr.empty()) {
             std::size_t contentLen = 0;
             try { contentLen = std::stoull(clStr); } catch (...) { return false; }
-            if (contentLen > kMaxBodyBytes) return false;
-            while (body.size() < contentLen && !stopping.load()) {
-                const int ready = pollSock(sock, POLLIN, 200);
-                if (ready < 0) return false;
-                if (ready == 0) continue;
-                const auto n = ::recv(sock, chunk, sizeof(chunk), 0);
-                if (n <= 0) return false;
-                body.append(chunk, static_cast<std::size_t>(n));
-            }
-            if (body.size() < contentLen) return false;
+            if (contentLen > maxBody) return maxBody == kMaxRefusedBodyBytes;
+            while (body.size() < contentLen) if (!receiveMore(sock, body, stopping)) return false;
             body.resize(contentLen);
         }
         out.body = std::move(body);
@@ -782,13 +850,14 @@ private:
             std::lock_guard lock(sseMu_);
             clients = sseClients_;
         }
-        for (auto& client : clients) client->sendEvent(ev);
+        for (auto& client : clients) client->push(ev, true);
     }
 
     void serveSse(Sock sock, const HttpRequestData& req) {
         const auto c = conn();
         const auto [path, query] = splitUri(req.uri);
         (void)path;
+        if (refusesOtherSite(c, req)) { writeHttpResponse(sock, otherSiteResponse()); return; }
         if (const int code = checkToken(c.token, findHeaderCI(req.headers, "authorization"), query); code != 0) {
             writeHttpResponse(sock, makeHttpJsonResponse(code, code == 401 ? "Unauthorized" : "Forbidden",
                 json{{"message", "token verify failed!"}}.dump()));
@@ -806,27 +875,24 @@ private:
         if (!sendAll(sock, headers.data(), headers.size())) return;
 
         auto client = std::make_shared<SseClient>();
-        client->sock = sock;
         {
             std::lock_guard lock(sseMu_);
             sseClients_.push_back(client);
         }
         ConnectionStats::get().clientDelta(c.id, 1);
         const int sinkId = hub_->addSink(c, c.bots, [client](const json& event) {
-            client->sendEvent(event);
+            client->push(event, false);
         });
 
         char probe[16];
-        while (!stopping_.load() && client->alive.load()) {
-            const int ready = pollSock(sock, POLLIN, 100);
-            if (ready < 0) break;
-            if (ready > 0) {
-                const auto n = ::recv(sock, probe, sizeof(probe), 0);
-                if (n <= 0) break;
-            }
+        while (!stopping_.load() && client->open()) {
+            const auto frame = client->pop();
+            if (!frame.empty() && !sendAll(sock, frame.data(), frame.size())) break;
+            const int ready = pollSock(sock, POLLIN, 0);
+            if (ready < 0 || (ready > 0 && ::recv(sock, probe, sizeof(probe), 0) <= 0)) break;
         }
 
-        client->alive = false;
+        client->close();
         hub_->removeSink(sinkId);
         {
             std::lock_guard lock(sseMu_);
@@ -836,8 +902,39 @@ private:
     }
 
     void serveClient(Sock sock) {
+        // 这里是线程的最外层，漏出的异常会让整个程序退出。
+        try { answer(sock); }
+        catch (const std::exception& e) { hub_->log(catofficial::LogLevel::warn, std::string("处理 HTTP 请求失败：") + e.what()); }
+        finishSending(sock);
+        {
+            std::lock_guard lock(sockMu_);
+            activeSocks_.erase(sock);
+        }
+        closeSock(sock);
+    }
+
+    /// 还有没读完的数据时直接关闭，系统会重置连接，对方可能收不到响应；先结束发送，再等对方关闭。
+    void finishSending(Sock sock) {
+#ifdef _WIN32
+        ::shutdown(sock, SD_SEND);
+#else
+        ::shutdown(sock, SHUT_WR);
+#endif
+        char rest[16384];
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        while (!stopping_.load() && std::chrono::steady_clock::now() < deadline) {
+            const int ready = pollSock(sock, POLLIN, 100);
+            if (ready < 0 || (ready > 0 && ::recv(sock, rest, sizeof(rest), 0) <= 0)) return;
+        }
+    }
+
+    void answer(Sock sock) {
         HttpRequestData req;
-        if (readHttpRequest(sock, req, stopping_)) {
+        const auto refused = [this](const HttpRequestData& r) {
+            const auto c = conn();
+            return refusesOtherSite(c, r) || checkToken(c.token, findHeaderCI(r.headers, "authorization"), splitUri(r.uri).second) != 0;
+        };
+        if (readHttpRequest(sock, req, stopping_, refused)) {
             const auto [path, query] = splitUri(req.uri);
             (void)query;
             if (req.method == "GET" && path == "/_events") {
@@ -866,11 +963,6 @@ private:
                 if (!res.alreadyStreamed && !streamHeadersSent) writeHttpResponse(sock, res);
             }
         }
-        {
-            std::lock_guard lock(sockMu_);
-            activeSocks_.erase(sock);
-        }
-        closeSock(sock);
     }
 
     std::atomic<bool> stopping_{false};
@@ -916,7 +1008,7 @@ public:
             std::weak_ptr<drogon::WebSocketClient> weak = client;
             dispatchAction(self->hub_, self->scoped(), self->relay_->selfId(), message, [weak](const std::string& response) {
                 if (auto c = weak.lock()) if (auto conn = c->getConnection(); conn && conn->connected()) conn->send(response);
-            });
+            }, true);
         });
         client_->setConnectionClosedHandler([self](const drogon::WebSocketClientPtr&) {
             if (self->stopped_) return;

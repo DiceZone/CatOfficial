@@ -288,6 +288,13 @@ public:
             || action == "test_download_stream";
     }
 
+    /// 会下载或读写整个文件的动作，不能在事件循环里执行。
+    static bool isFileAction(const std::string& rawAction) {
+        static const std::set<std::string> kActions{"get_file", "get_image", "get_record", "download_file",
+            "download_file_stream", "download_file_image_stream", "download_file_record_stream"};
+        return kActions.count(stripActionSuffix(rawAction)) > 0;
+    }
+
     /// 执行一个 OneBot 动作。done 收到完整的 NapCat 响应包（传输层可按 HTTP / WS 映射 echo 与 retcode）。
     void handle(const std::string& rawAction, const json& rawParams, Done done, StreamSink streamSink = {}) {
         const json params = rawParams.is_object() ? rawParams : json::object();
