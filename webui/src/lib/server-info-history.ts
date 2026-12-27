@@ -58,7 +58,3 @@ export function appendServerInfo(previous: ServerInfoHistory | undefined, info: 
   return { info, cpu: append(recent?.cpu, info.cpu_load), memory: append(recent?.memory, info.mem_load),
     window: SERVER_HISTORY_LIMIT * LOCAL_POLL_SECONDS, lastT: t, backend: false, sampledAt: now };
 }
-
-/** Evenly spaced points for fixed sample data such as the page tour. */
-export const spacedPoints = (values: number[], interval = LOCAL_POLL_SECONDS): HistoryPoint[] =>
-  values.map((v, i) => ({ t: i * interval, v }));

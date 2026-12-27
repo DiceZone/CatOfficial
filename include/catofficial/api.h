@@ -46,12 +46,6 @@ inline std::string resolveIpv4(const std::string& host) {
     return result ? std::string(result) : std::string();
 }
 
-/// 连到已解析 IP 的 Drogon HTTPS 客户端（无 SNI）。QQ 出站请用 httpsSend。
-inline drogon::HttpClientPtr httpsClient(const std::string& host) {
-    const auto ip = resolveIpv4(host);
-    return ip.empty() ? nullptr : drogon::HttpClient::newHttpClient(ip, 443, true);
-}
-
 inline std::string urlEncode(const std::string& value) {
     static const char* kHex = "0123456789ABCDEF";
     std::string out;

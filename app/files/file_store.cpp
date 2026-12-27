@@ -330,12 +330,6 @@ std::vector<std::string> FileStore::segments(const std::string& path) {
     return parts;
 }
 
-std::string FileStore::joinSegments(const std::vector<std::string>& parts) {
-    std::string out;
-    for (const auto& p : parts) out += "/" + p;
-    return out.empty() ? "/" : out;
-}
-
 fs::path FileStore::resolve(const std::string& path, bool allowRoot) const {
     const auto parts = segments(path);
     if (parts.empty()) {

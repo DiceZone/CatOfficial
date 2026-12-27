@@ -140,7 +140,6 @@ public:
 private:
     /// 规范化面板给的路径：以 / 分隔、去掉多余的 /、拒绝 . 与 ..。返回各段。
     static std::vector<std::string> segments(const std::string& path);
-    static std::string joinSegments(const std::vector<std::string>& parts);
     std::string virtualPath(const fs::path& real) const;
     bool isReserved(const fs::path& real) const;
     void ensureInside(const fs::path& real) const;

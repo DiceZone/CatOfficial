@@ -3,7 +3,6 @@
 // reversible text change around the selection instead of a rich-text model.
 
 export type MarkdownAction = 'bold' | 'italic' | 'strike' | 'code' | 'heading' | 'quote' | 'bullet' | 'number' | 'divider' | 'table' | 'link';
-export const MARKDOWN_ACTIONS: MarkdownAction[] = ['bold', 'italic', 'strike', 'code', 'heading', 'quote', 'bullet', 'number', 'divider', 'table', 'link'];
 export interface MarkdownEdit { text: string; start: number; end: number }
 
 const INLINE: Partial<Record<MarkdownAction, string>> = { bold: '**', italic: '*', strike: '~~', code: '`' };

@@ -330,16 +330,6 @@ public:
         }
         return number(kind, openId);
     }
-    /// 全部会话的消息，新的在前，按页取。
-    std::vector<Message> recentAll(int limit, int64_t offset) {
-        std::lock_guard lock(mu_);
-        Statement s(db_, "SELECT " MESSAGE_COLUMNS " FROM messages"
-                         " ORDER BY id DESC LIMIT ? OFFSET ?");
-        s.bind(1, static_cast<int64_t>(limit)); s.bind(2, offset);
-        std::vector<Message> out;
-        while (s.step()) out.push_back(row(s));
-        return out;
-    }
     struct GroupInfo { int64_t memberCount = 0; std::string memo, botRole; int64_t updated = 0; std::string owner, botState; };
     void rememberGroupInfo(const std::string& groupOpenId, const GroupInfo& g) {
         std::lock_guard lock(mu_);
@@ -355,11 +345,6 @@ public:
         demote.bind(1, groupOpenId); demote.bind(2, g.owner); demote.run();
         Statement promote(db_, "UPDATE members SET role='owner' WHERE group_id=? AND user_id=?");
         promote.bind(1, groupOpenId); promote.bind(2, g.owner); promote.run();
-    }
-    void rememberBotRole(const std::string& groupOpenId, const std::string& role) {
-        std::lock_guard lock(mu_);
-        Statement s(db_, "INSERT INTO group_info(open_id, bot_role) VALUES(?,?) ON CONFLICT(open_id) DO UPDATE SET bot_role=excluded.bot_role");
-        s.bind(1, groupOpenId); s.bind(2, role); s.run();
     }
     /// 机器人在群里的状态快照（JSON：member_role、admin_permissions、allow_proactive_msg、recv_msg_setting…）。
     void rememberBotState(const std::string& groupOpenId, const std::string& role, const std::string& state) {
