@@ -403,14 +403,15 @@ inline HttpResponseData handleHttpAction(
         try { promise->set_value(std::move(response)); } catch (...) {}
     }, std::move(streamSink));
 
-    // 流式动作只要还在送分片就继续等，超过 90 秒没有新分片才算超时。
+    // 比上游动作的上限多等 30 秒，让上游的超时结果先回来；流式动作只要还在送分片就继续等。
+    const auto limit = std::chrono::seconds(LegacyClient::actionTimeoutSec(action) + 30);
     const auto finished = [&] {
         for (;;) {
             std::chrono::steady_clock::time_point deadline;
-            { std::lock_guard lock(stream->mu); deadline = stream->last + std::chrono::seconds(90); }
+            { std::lock_guard lock(stream->mu); deadline = stream->last + limit; }
             if (future.wait_until(deadline) == std::future_status::ready) return true;
             std::lock_guard lock(stream->mu);
-            if (std::chrono::steady_clock::now() >= stream->last + std::chrono::seconds(90)) return false;
+            if (std::chrono::steady_clock::now() >= stream->last + limit) return false;
         }
     }();
     closeStream();

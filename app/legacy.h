@@ -63,6 +63,7 @@ public:
 
     static constexpr std::size_t kMaxPendingActions = 1024;
     static constexpr int kDefaultActionTimeoutSec = 60;
+    static constexpr int kUploadTimeoutSec = 600;
 
     LegacyClient(BotConfig config, Handler handler, Logger log)
         : LegacyClient(std::move(config), Hooks{std::move(handler), {}, {}}, std::move(log)) {}
@@ -176,9 +177,16 @@ public:
         };
     }
 
-    /// 原样转发一个 OneBot 动作到上游 WS（含自定义 / NapCat 扩展动作与流式分片）。
+    /// 等待动作结果的上限。上传要等文件传完才有回应，按普通动作的上限会误报失败，应用收到失败再传一次，群里就有两份文件。
+    /// upload_file_stream 每片单独回应，按普通动作算。
+    static int actionTimeoutSec(const std::string& rawAction) {
+        const bool upload = stripActionSuffix(rawAction).rfind("upload_", 0) == 0 && !isStreamAction(rawAction);
+        return upload ? kUploadTimeoutSec : kDefaultActionTimeoutSec;
+    }
+
+    /// 原样转发一个 OneBot 动作到上游 WS（含自定义 / NapCat 扩展动作与流式分片）。timeoutSec 为 0 时按动作决定。
     void handle(const std::string& rawAction, const json& rawParams, Done done, StreamSink streamSink = {},
-                int timeoutSec = kDefaultActionTimeoutSec) {
+                int timeoutSec = 0) {
         if (!done) return;
         const bool useStream = isStreamAction(rawAction);
         if (!relayEnabled()) {
@@ -213,7 +221,7 @@ public:
                 multiFrame,
                 isSend,
                 now,
-                std::chrono::seconds(std::max(1, timeoutSec))
+                std::chrono::seconds(timeoutSec > 0 ? timeoutSec : actionTimeoutSec(rawAction))
             });
         }
         if (full) { done(failedEnvelope(1200, "上游 OneBot 并发动作数已达上限", useStream)); return; }

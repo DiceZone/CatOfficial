@@ -2134,6 +2134,25 @@ TEST(OneBotRelayActionEchoIsolationStreamTimeoutAndDisconnect) {
     client->sweepTimeouts(std::chrono::steady_clock::now() + std::chrono::seconds(3));
     CHECK_EQ(timedOut.value("retcode", 0), 1200);
 
+    // 上传要等文件传完，等待上限 10 分钟；其他动作仍是 60 秒。
+    json uploaded, normal;
+    const auto began = std::chrono::steady_clock::now();
+    client->handle("upload_group_file", {{"group_id", 1}, {"file", "a.txt"}}, [&](json r) { uploaded = std::move(r); });
+    const std::string echoUpload = upstreamSent.back()["echo"].get<std::string>();
+    client->handle("send_group_msg", {{"group_id", 1}, {"message", "x"}}, [&](json r) { normal = std::move(r); });
+    client->sweepTimeouts(began + std::chrono::seconds(65));
+    CHECK_EQ(normal.value("retcode", 0), 1200);
+    client->sweepTimeouts(began + std::chrono::seconds(590));
+    CHECK(uploaded.is_null());
+    client->receiveRaw(json{{"status", "ok"}, {"retcode", 0}, {"data", {{"file_id", "f1"}}}, {"echo", echoUpload}}.dump());
+    CHECK_EQ(uploaded["data"]["file_id"].get<std::string>(), std::string("f1"));
+    json uploadTimeout;
+    client->handle("upload_private_file_async", {{"user_id", 1}, {"file", "a.txt"}}, [&](json r) { uploadTimeout = std::move(r); });
+    client->sweepTimeouts(std::chrono::steady_clock::now() + std::chrono::seconds(605));
+    CHECK_EQ(uploadTimeout.value("retcode", 0), 1200);
+    CHECK_EQ(LegacyClient::actionTimeoutSec("download_file"), 60);
+    CHECK_EQ(LegacyClient::actionTimeoutSec("upload_file_stream"), 60);
+
     // 6. 上游重连切换会话或断开连接时，旧会话挂起动作立即返回 1200。
     json switched;
     client->handle("pending_on_s1", json::object(), [&](json r) { switched = std::move(r); });
