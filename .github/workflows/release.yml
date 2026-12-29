@@ -29,7 +29,7 @@ jobs:
       full: ${{ steps.version.outputs.full }}
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Calculate release build number
@@ -48,7 +48,7 @@ jobs:
     name: WebUI
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: ${{ env.NODE_VERSION }}
@@ -61,7 +61,7 @@ jobs:
           npm ci
           npm run build
           if grep -Eq '(src|href)="/assets/' dist/index.html; then echo "WebUI must be built with Vite base './'" >&2; exit 1; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: webui-dist
           path: webui/dist
@@ -83,10 +83,10 @@ jobs:
             runner: windows-11-arm
             triplet: arm64-windows
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: main
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: webui-dist
           path: main/webui/dist
@@ -117,14 +117,14 @@ jobs:
         shell: pwsh
         working-directory: main
         run: ./scripts/package-windows.ps1 -Version '${{ needs.prepare.outputs.full }}' -Architecture '${{ matrix.arch }}' -BuildDir build -WebDist webui/dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: CatOfficial-windows-${{ matrix.arch }}
           path: main/release/*.zip
           if-no-files-found: error
       - name: Upload build diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: diagnostics-windows-${{ matrix.arch }}
           path: |
@@ -158,10 +158,10 @@ jobs:
       MACOSX_DEPLOYMENT_TARGET: '14.0'
       VCPKG_KEEP_ENV_VARS: MACOSX_DEPLOYMENT_TARGET
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           path: main
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: webui-dist
           path: main/webui/dist
@@ -193,14 +193,14 @@ jobs:
           chmod +x scripts/package-unix.sh
           scripts/package-unix.sh ${{ matrix.os }} ${{ matrix.arch }} '${{ needs.prepare.outputs.full }}' build webui/dist
           if [ "$RUNNER_OS" = Linux ]; then ldd build/catofficial-core || true; else otool -L build/catofficial-core; fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: CatOfficial-${{ matrix.os }}-${{ matrix.arch }}
           path: main/release/*.tar.gz
           if-no-files-found: error
       - name: Upload build diagnostics
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: diagnostics-${{ matrix.os }}-${{ matrix.arch }}
           path: |
@@ -215,10 +215,10 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: artifacts
           pattern: CatOfficial-*
@@ -243,7 +243,7 @@ jobs:
         run: |
           python3 .github/scripts/update-manifest.py --dir artifacts --tag '${{ needs.prepare.outputs.tag }}' --version '${{ needs.prepare.outputs.version }}' --build '${{ needs.prepare.outputs.build }}' --repo '${{ github.repository }}' --notes release-notes.md --output artifacts/update-manifest.json
       - name: Publish release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           target_commitish: ${{ github.sha }}

@@ -26,7 +26,7 @@ runs:
         echo "Dependency cache environment: ${image}; triplet=${{ inputs.triplet }}"
     - name: Restore binary packages
       id: cache
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@v6
       with:
         path: vcpkg-cache
         key: ${{ steps.identity.outputs.key }}
@@ -42,7 +42,7 @@ runs:
         if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
         "$py" "$GITHUB_ACTION_PATH/../../scripts/cache-snapshot.py" "$VCPKG_DEFAULT_BINARY_CACHE" >> "$GITHUB_OUTPUT"
     - name: Checkout pinned vcpkg
-      uses: actions/checkout@v4
+      uses: actions/checkout@v7
       with:
         repository: microsoft/vcpkg
         ref: ${{ inputs.baseline }}
@@ -89,7 +89,7 @@ runs:
         "$py" "$GITHUB_ACTION_PATH/../../scripts/cache-snapshot.py" "$VCPKG_DEFAULT_BINARY_CACHE" >> "$GITHUB_OUTPUT"
     - name: Save refreshed binary packages
       if: steps.before.outputs.digest != steps.after.outputs.digest || !startsWith(steps.cache.outputs.cache-matched-key, steps.identity.outputs.prefix)
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@v6
       with:
         path: vcpkg-cache
         key: ${{ steps.identity.outputs.key }}
